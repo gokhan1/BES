@@ -20,9 +20,10 @@ def _round_up_step(value, step):
     return math.ceil(value / step - 1e-12) * step
 
 
-def manage_symbol(client, symbol, product_type, analysis):
+def manage_symbol(client, symbol, product_type, analysis, positions=None):
     actions = []
-    positions = client.get_positions(product_type)
+    if positions is None:
+        positions = client.get_positions(product_type)
     pos = next((p for p in positions if p["symbol"] == symbol), None)
     if analysis.get("error"):
         return []

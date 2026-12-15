@@ -3,6 +3,8 @@ import hashlib
 import hmac
 import json
 import unittest
+from datetime import datetime, timedelta, timezone
+from urllib.parse import parse_qs, urlparse
 from unittest.mock import patch
 
 from bitget_client import BitgetClient
@@ -79,25 +81,51 @@ class BitgetClientV3Tests(unittest.TestCase):
             "usdtEquity": "120.5",
             "effEquity": "110.2",
             "usdtUnrealisedPnl": "3.1",
-            "assets": [{"coin": "USDT", "available": "90.4"}],
+            "assets": [
+                {"coin": "USDT", "balance": "90.4", "usdValue": "90.4", "available": "90.4"},
+                {"coin": "BTC", "balance": "0.02", "usdValue": "1200", "available": "0.02"},
+            ],
         }
         client = self.client([api_response(payload)])
         summary = client.account_summary("USDT-FUTURES")
-        self.assertEqual(summary, {"equity": 120.5, "available": 90.4, "unrealized_pnl": 3.1})
+        self.assertEqual(summary, {
+            "equity": 120.5,
+            "available": 90.4,
+            "effective_equity_usd": 110.2,
+            "unrealized_pnl": 3.1,
+            "assets": [
+                {"coin": "USDT", "balance": 90.4, "usd_value": 90.4, "available": 90.4},
+                {"coin": "BTC", "balance": 0.02, "usd_value": 1200.0, "available": 0.02},
+            ],
+        })
         call = client.session.calls[0]
         self.assertTrue(call["url"].endswith("/api/v3/account/assets"))
         self.assertEqual(call["headers"]["ACCESS-KEY"], "api-key")
+
+    def test_spot_only_asset_does_not_turn_effective_equity_into_available_usdt(self):
+        client = self.client([api_response({
+            "usdtEquity": "0", "effEquity": "55.5",
+            "assets": [{"coin": "BTC", "balance": "0.001", "usdValue": "60", "available": "0.001"}],
+        })])
+        summary = client.account_summary("USDT-FUTURES")
+        self.assertEqual(summary["available"], 0.0)
+        self.assertEqual(summary["effective_equity_usd"], 55.5)
+        self.assertEqual(summary["assets"][0]["usd_value"], 60.0)
 
     def test_positions_v3_are_signed_and_set_hold_mode(self):
         payload = {"list": [{
             "symbol": "BTCUSDT", "holdMode": "hedge_mode", "posSide": "long",
             "total": "0.02", "available": "0.02", "avgPrice": "60000",
-            "unrealisedPnl": "4.5", "leverage": "10",
+            "unrealisedPnl": "4.5", "markPrice": "60225", "profitRate": "0.0125",
+            "leverage": "10",
         }]}
         client = self.client([api_response(payload)])
         positions = client.get_positions("USDT-FUTURES")
         self.assertEqual(positions[0]["side"], "long")
         self.assertEqual(positions[0]["size"], 0.02)
+        self.assertEqual(positions[0]["mark_price"], 60225.0)
+        self.assertEqual(positions[0]["unrealized_pnl"], 4.5)
+        self.assertEqual(positions[0]["profit_rate"], 0.0125)
         self.assertEqual(client.hold_mode, "hedge_mode")
         call = client.session.calls[0]
         self.assertIn("/api/v3/position/current-position?category=USDT-FUTURES", call["url"])
@@ -202,6 +230,58 @@ class BitgetClientV3Tests(unittest.TestCase):
         client = self.client([{"code": "40006", "msg": "Invalid ACCESS_KEY"}])
         with self.assertRaisesRegex(RuntimeError, "40006.*BITGET_API_KEY"):
             client.account_summary("USDT-FUTURES")
+
+
+    def test_today_realized_pnl_uses_utc_day_net_profit_and_pagination(self):
+        offset = timezone(timedelta(hours=3))
+        now = datetime(2026, 12, 15, 5, 5, tzinfo=offset)
+        utc_start = datetime(2026, 12, 15, 0, 0, tzinfo=timezone.utc)
+        inside_one = int(datetime(2026, 12, 15, 0, 10, tzinfo=timezone.utc).timestamp() * 1000)
+        inside_two = int(datetime(2026, 12, 15, 1, 10, tzinfo=timezone.utc).timestamp() * 1000)
+        outside = int(datetime(2026, 12, 14, 23, 59, tzinfo=timezone.utc).timestamp() * 1000)
+        client = self.client([
+            api_response({"list": [{
+                "positionId": "p1", "updatedTime": str(inside_one),
+                "netProfit": "1.25", "cumRealisedPnl": "999",
+            }], "cursor": "p1"}),
+            api_response({"list": [
+                {"positionId": "p1", "updatedTime": str(inside_one), "netProfit": "1.25"},
+                {"positionId": "p2", "updatedTime": str(inside_two), "netProfit": "0.75"},
+                {"positionId": "old", "updatedTime": str(outside), "netProfit": "100"},
+            ], "cursor": "p2"}),
+            api_response({"list": [], "cursor": ""}),
+        ])
+
+        result = client.get_today_realized_pnl("USDT-FUTURES", now=now)
+
+        self.assertEqual(result, {"net_pnl": 2.0, "closed_positions": 2})
+        first_query = parse_qs(urlparse(client.session.calls[0]["url"]).query)
+        second_query = parse_qs(urlparse(client.session.calls[1]["url"]).query)
+        self.assertEqual(first_query["startTime"], [str(int(utc_start.timestamp() * 1000))])
+        self.assertEqual(
+            first_query["endTime"],
+            [str(int(now.astimezone(timezone.utc).timestamp() * 1000))],
+        )
+        self.assertNotIn("cursor", first_query)
+        self.assertEqual(second_query["cursor"], ["p1"])
+        self.assertTrue(all(call["headers"].get("ACCESS-KEY") == "api-key" for call in client.session.calls))
+
+    def test_today_realized_pnl_empty_history_returns_zero(self):
+        now = datetime(2026, 12, 15, 12, tzinfo=timezone.utc)
+        client = self.client([api_response({"list": [], "cursor": ""})])
+        self.assertEqual(
+            client.get_today_realized_pnl("USDT-FUTURES", now=now),
+            {"net_pnl": 0.0, "closed_positions": 0},
+        )
+
+    def test_today_realized_pnl_requires_net_profit_instead_of_gross_fallback(self):
+        now = datetime(2026, 12, 15, 12, tzinfo=timezone.utc)
+        updated = int(datetime(2026, 12, 15, 8, tzinfo=timezone.utc).timestamp() * 1000)
+        client = self.client([api_response({"list": [{
+            "positionId": "p1", "updatedTime": str(updated), "cumRealisedPnl": "10",
+        }], "cursor": ""})])
+        with self.assertRaisesRegex(RuntimeError, "missing netProfit"):
+            client.get_today_realized_pnl("USDT-FUTURES", now=now)
 
 
 if __name__ == "__main__":

@@ -6,6 +6,7 @@ import json
 import time
 import urllib.parse
 import uuid
+from datetime import datetime, timezone
 
 import requests
 
@@ -144,14 +145,31 @@ class BitgetClient:
     # ---------- authenticated account data ----------
     def account_summary(self, category=None):
         data = self._request("GET", "/api/v3/account/assets", auth=True)
-        assets = data.get("assets", [])
-        usdt_asset = next((asset for asset in assets if asset.get("coin") == "USDT"), {})
+        raw_assets = data.get("assets") or []
+        usdt_asset = next((asset for asset in raw_assets if asset.get("coin") == "USDT"), {})
+        assets = []
+        for asset in raw_assets:
+            coin = asset.get("coin")
+            if not coin:
+                continue
+            balance = float(asset.get("balance") or 0)
+            usd_value = float(asset.get("usdValue") or 0)
+            available = float(asset.get("available") or 0)
+            if balance or usd_value or available:
+                assets.append({
+                    "coin": coin,
+                    "balance": balance,
+                    "usd_value": usd_value,
+                    "available": available,
+                })
         return {
             "equity": float(data.get("usdtEquity") or data.get("accountEquity") or 0),
-            "available": float(usdt_asset.get("available") or data.get("effEquity") or 0),
+            "available": float(usdt_asset.get("available") or 0),
+            "effective_equity_usd": float(data.get("effEquity") or 0),
             "unrealized_pnl": float(
                 data.get("usdtUnrealisedPnl") or data.get("unrealisedPnl") or 0
             ),
+            "assets": assets,
         }
 
     def get_account_settings(self):
@@ -196,11 +214,69 @@ class BitgetClient:
                 "size": total,
                 "available": float(position.get("available", 0) or 0),
                 "entry": float(position.get("avgPrice", 0) or 0),
+                "mark_price": float(position.get("markPrice", 0) or 0),
                 "unrealized_pnl": float(position.get("unrealisedPnl", 0) or 0),
+                "profit_rate": float(position.get("profitRate", 0) or 0),
                 "leverage": position.get("leverage", ""),
                 "hold_mode": position.get("holdMode", self.hold_mode),
             })
         return positions
+
+    def get_today_realized_pnl(self, category, now=None):
+        now = now or datetime.now(timezone.utc)
+        if now.tzinfo is None:
+            now = now.replace(tzinfo=timezone.utc)
+        else:
+            now = now.astimezone(timezone.utc)
+        day_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
+        start_ms = int(day_start.timestamp() * 1000)
+        end_ms = int(now.timestamp() * 1000)
+
+        net_pnl = 0.0
+        closed_positions = 0
+        seen_position_ids = set()
+        cursor = None
+        for page in range(100):
+            params = {
+                "category": category,
+                "startTime": str(start_ms),
+                "endTime": str(end_ms),
+                "limit": "100",
+            }
+            if cursor:
+                params["cursor"] = cursor
+            data = self._request(
+                "GET", "/api/v3/position/history-position", params=params, auth=True
+            )
+            if not isinstance(data, dict):
+                raise RuntimeError("Bitget V3 history-position returned no object.")
+            entries = data.get("list") or []
+            if not isinstance(entries, list):
+                raise RuntimeError("Bitget V3 history-position returned no position array.")
+
+            for position in entries:
+                position_id = str(position.get("positionId") or "")
+                if position_id and position_id in seen_position_ids:
+                    continue
+                if position_id:
+                    seen_position_ids.add(position_id)
+                updated_ms = int(position.get("updatedTime") or 0)
+                if updated_ms and not start_ms <= updated_ms <= end_ms:
+                    continue
+                value = position.get("netProfit")
+                if value in (None, ""):
+                    raise RuntimeError("Bitget V3 history-position entry is missing netProfit.")
+                net_pnl += float(value)
+                closed_positions += 1
+
+            next_cursor = str(data.get("cursor") or "")
+            if not entries or not next_cursor or next_cursor == cursor:
+                break
+            if page == 99:
+                raise RuntimeError("Bitget V3 history-position exceeded the pagination safety limit.")
+            cursor = next_cursor
+
+        return {"net_pnl": net_pnl, "closed_positions": closed_positions}
 
     # ---------- authenticated trading ----------
     def set_leverage(self, symbol, category, leverage):

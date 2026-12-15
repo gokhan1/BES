@@ -9,7 +9,7 @@ from datetime import datetime, timezone
 from bitget_client import BitgetClient
 from strategy import analyze
 from trader import manage_symbol
-from report import build_report, send_telegram
+from report import build_report, parse_spot_avg_costs, send_telegram
 
 SYMBOLS = ["BTCUSDT", "ETHUSDT", "SOLUSDT"]
 PRODUCT_TYPE = "USDT-FUTURES"
@@ -48,13 +48,34 @@ def main():
         "account": account,
         "symbols": [],
     }
+    try:
+        positions = client.get_positions(PRODUCT_TYPE)
+        report["positions"] = positions
+    except Exception as e:
+        # Rapor hatası botun sembol bazlı güvenli hata yakalamasını engellemesin.
+        positions = None
+        report["positions_error"] = str(e)
+    try:
+        report["realized_pnl_today"] = client.get_today_realized_pnl(PRODUCT_TYPE)
+    except Exception as e:
+        report["realized_pnl_error"] = str(e)
+    try:
+        report["spot_avg_costs"] = parse_spot_avg_costs(
+            os.getenv("BES_SPOT_AVG_COSTS", "")
+        )
+    except ValueError as e:
+        report["spot_avg_costs"] = {}
+        report["spot_cost_error"] = str(e)
+
     for symbol in SYMBOLS:
         try:
             candles = client.get_candles(symbol, PRODUCT_TYPE, GRANULARITY, limit=250)
             if len(candles) < 210:
                 raise RuntimeError(f"yetersiz mum verisi ({len(candles)})")
             analysis = analyze(symbol, candles)
-            actions = manage_symbol(client, symbol, PRODUCT_TYPE, analysis)
+            actions = manage_symbol(
+                client, symbol, PRODUCT_TYPE, analysis, positions=positions
+            )
             report["symbols"].append({**analysis, "actions": actions})
         except Exception as e:  # bir sembol hata alirsa digerleri devam etsin
             report["symbols"].append({"symbol": symbol, "error": str(e), "actions": []})
