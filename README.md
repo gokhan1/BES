@@ -1,24 +1,23 @@
 # BES Bot
-Bitget USDT-M vadeli işlemlerde BTC, ETH ve SOL için Long/Short açan trading botu.
-GitHub Actions her 15 dakikada bir çalıştırır ve durum raporu üretir.
+
+Bitget Unified Trading Account (UTA) V3 üzerinde BTC, ETH ve SOL USDT vadeli işlemleri için Long/Short stratejisi. GitHub Actions her 15 dakikada bir çalışır ve Telegram’a durum raporu gönderebilir.
 
 ## Strateji
-- 15 dakikalık mumlar, kapsamlı teknik analiz: EMA 20/50/200 dizilimi, MACD,
-  RSI, Bollinger konumu ve hacim teyidi birleşik skorla (0.55 eşiği) Long/Short
-  üretir.
-- 10x kaldıraç, işlem başı %3 risk, SL = 1.5×ATR, TP = 2.5×ATR.
+- 15 dakikalık mumlar; EMA 20/50/200, MACD, RSI, Bollinger konumu ve hacim teyidinden birleşik skor üretir. Skor eşiği 0.55’tir.
+- 10x kaldıraç hedefi, işlem başı %3 risk, SL = 1.5×ATR, TP = 2.5×ATR.
 - Ters sinyal gelirse mevcut pozisyon kapatılır.
 
-## Kurulum
-1. Bitget → API Keys: "Futures Trade" izinli, IP kısıtlamasız (veya GitHub runner
-   IP'lere izin) bir API anahtarı oluştur. Withdraw izni verme.
-2. GitHub deposunda Settings → Secrets and variables → Actions'a ekle:
-   - `BITGET_API_KEY`, `BITGET_SECRET`, `BITGET_PASSPHRASE`
-   - (opsiyonel rapor için) `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`
-3. Actions sekmesinden "BES Bot" workflow'unu enable et.
-4. Önce test: workflow dosyasında `BES_DRY_RUN: "1"` yapıp birkaç tur izle; sonra
-   "0" yap.
+## Bitget API kurulumu
+1. Hesabın UTA modunda olduğundan emin ol ve UTA için API Key oluştur. GitHub workflow V3 uç noktalarını kullanır.
+2. API Key izinlerinde `Unified account management` için read/write, `Unified account trade` için read/write izinlerini aç. Bunlar hesap/ayar okuma, kaldıraç ayarı ve futures emirleri içindir. Withdraw izni verme.
+3. GitHub deposunda **Settings → Secrets and variables → Actions** bölümüne aynı API kaydından alınan `BITGET_API_KEY`, `BITGET_SECRET`, `BITGET_PASSPHRASE` değerlerini ekle. API Key, Bitget isteğindeki `ACCESS-KEY` başlığına gönderilir; ayrı bir “Access Key” alanı yoktur.
+4. Telegram raporu için `TELEGRAM_BOT_TOKEN` ve `TELEGRAM_CHAT_ID` secret’larını ekle.
+5. Actions sekmesinde **BES Bot** workflow’unu etkin tut. Workflow `BES_DRY_RUN=1` ile yapılandırılmıştır.
 
-## Risk Uyarisi
-10x kaldıraçlı vadeli işlem yüksek kayıp riski taşır. Bu bot yatırım tavsiyesi
- değildir.
+## Dry-run ve canlı emirler
+`BES_DRY_RUN=1` iken bot public market verisini ve yetkili read-only hesap verisini okur; tüm `POST`/yazma istekleri API istemcisi tarafından engellenir. Kaldıraç değiştirmez ve emir göndermez. Canlı moda geçirmek için workflow’daki değeri `0` yapmak gerekir. Bu değişiklik gerçek emir ve kaldıraç ayarlarına izin verir; önce dry-run raporlarını kontrol et.
+
+Bitget API Key’de IP kısıtlaması açıksa GitHub-hosted runner IP’leri değişebildiğinden erişim başarısız olabilir. Sabit çıkış IP’si olan bir runner kullan veya Bitget’in IP whitelist gerekliliklerini kendi güvenlik politikanla uyumlu şekilde ayarla.
+
+## Risk uyarısı
+Vadeli işlemler ve kaldıraç yüksek kayıp riski taşır. Bu bot yatırım tavsiyesi değildir.

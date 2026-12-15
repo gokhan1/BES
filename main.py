@@ -12,7 +12,7 @@ from trader import manage_symbol
 from report import build_report, send_telegram
 
 SYMBOLS = ["BTCUSDT", "ETHUSDT", "SOLUSDT"]
-PRODUCT_TYPE = "usdt-futures"
+PRODUCT_TYPE = "USDT-FUTURES"
 GRANULARITY = "15m"
 
 

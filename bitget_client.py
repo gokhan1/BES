@@ -1,10 +1,11 @@
-"""Bitget v2 REST istemcisi (usdt-futures)."""
+"""Bitget Unified Trading Account (UTA) V3 REST istemcisi."""
 import base64
 import hashlib
 import hmac
 import json
 import time
 import urllib.parse
+import uuid
 
 import requests
 
@@ -18,118 +19,227 @@ class BitgetClient:
         self.passphrase = passphrase
         self.dry_run = dry_run
         self.session = requests.Session()
+        self.hold_mode = None
+        self._account_settings = None
 
-    # ---------- imza ----------
     def _headers(self, method, path, query, body_str):
-        ts = str(int(time.time() * 1000))
-        msg = ts + method + path + query + body_str
-        sign = base64.b64encode(
-            hmac.new(self.secret.encode(), msg.encode(), hashlib.sha256).digest()
+        timestamp = str(int(time.time() * 1000))
+        request_path = path + (f"?{query}" if query else "")
+        prehash = timestamp + method.upper() + request_path + body_str
+        signature = base64.b64encode(
+            hmac.new(self.secret.encode(), prehash.encode(), hashlib.sha256).digest()
         ).decode()
         return {
             "ACCESS-KEY": self.api_key,
-            "ACCESS-SIGN": sign,
-            "ACCESS-TIMESTAMP": ts,
+            "ACCESS-SIGN": signature,
+            "ACCESS-TIMESTAMP": timestamp,
             "ACCESS-PASSPHRASE": self.passphrase,
             "Content-Type": "application/json",
             "locale": "en-US",
         }
 
     def _request(self, method, path, params=None, body=None, auth=False):
-        query = urllib.parse.urlencode(params) if params else ""
-        url = BASE_URL + path + ("?" + query if query else "")
-        body_str = json.dumps(body) if body else ""
-        headers = self._headers(method, path, query, body_str) if auth else {"Content-Type": "application/json"}
-        resp = self.session.request(
-            method, url, headers=headers, data=body_str if body else None, timeout=20
+        method = method.upper()
+        params = {k: v for k, v in (params or {}).items() if v is not None}
+        query = urllib.parse.urlencode(sorted(params.items()))
+        url = BASE_URL + path + (f"?{query}" if query else "")
+        body_str = json.dumps(body, separators=(",", ":"), ensure_ascii=False) if body is not None else ""
+
+        # Defense in depth: dry-run may read data but cannot send any mutation.
+        if self.dry_run and method not in {"GET", "HEAD"}:
+            print(f"[DRY-RUN] suppressed {method} {path}")
+            return {"dryRun": True}
+
+        if auth and not all((self.api_key, self.secret, self.passphrase)):
+            raise RuntimeError(
+                "Bitget authentication requires BITGET_API_KEY, BITGET_SECRET, "
+                "and BITGET_PASSPHRASE."
+            )
+
+        headers = self._headers(method, path, query, body_str) if auth else {
+            "Content-Type": "application/json",
+            "locale": "en-US",
+        }
+        response = self.session.request(
+            method,
+            url,
+            headers=headers,
+            data=body_str if body is not None else None,
+            timeout=20,
         )
-        data = resp.json()
-        if data.get("code") != "00000":
-            raise RuntimeError(f"Bitget API hatasi: {data.get('code')} {data.get('msg')}")
+        response.raise_for_status()
+        data = response.json()
+        if not isinstance(data, dict) or data.get("code") != "00000":
+            code = data.get("code") if isinstance(data, dict) else "unknown"
+            message = data.get("msg", "unknown error") if isinstance(data, dict) else "invalid JSON response"
+            hints = {
+                "40006": "Check that the GitHub BITGET_API_KEY secret is the API Key for this same account.",
+                "40009": "Bitget rejected the signature; check the matching secret/passphrase and request signing.",
+                "40038": "The runner IP is not allowed by the API key's IP whitelist.",
+            }
+            suffix = f" ({hints[code]})" if code in hints else ""
+            raise RuntimeError(f"Bitget V3 API error: {code} {message}{suffix}")
         return data.get("data")
 
-    # ---------- market ----------
-    def get_candles(self, symbol, product_type, granularity, limit=250):
-        data = self._request("GET", "/api/v2/mix/market/candles", {
-            "symbol": symbol, "productType": product_type,
-            "granularity": granularity, "limit": str(limit),
+    # ---------- public market data ----------
+    def get_candles(self, symbol, category, interval, limit=250):
+        data = self._request("GET", "/api/v3/market/candles", {
+            "category": category,
+            "symbol": symbol,
+            "interval": interval,
+            "limit": str(limit),
         })
-        # her mum: [ts, open, high, low, close, baseVol, quoteVol]
-        return [
-            {"ts": int(c[0]), "open": float(c[1]), "high": float(c[2]),
-             "low": float(c[3]), "close": float(c[4]), "volume": float(c[5])}
-            for c in data
+        candles = [
+            {
+                "ts": int(candle[0]),
+                "open": float(candle[1]),
+                "high": float(candle[2]),
+                "low": float(candle[3]),
+                "close": float(candle[4]),
+                "volume": float(candle[5]),
+            }
+            for candle in data
         ]
+        return sorted(candles, key=lambda candle: candle["ts"])
 
-    def get_ticker(self, symbol, product_type):
-        data = self._request("GET", "/api/v2/mix/market/tickers", {"productType": product_type})
-        for t in data:
-            if t["symbol"] == symbol:
-                return {"last": float(t["lastPr"]), "change24h": float(t.get("change24h", 0))}
-        raise RuntimeError(f"Ticker bulunamadi: {symbol}")
+    def get_ticker(self, symbol, category):
+        data = self._request("GET", "/api/v3/market/tickers", {
+            "category": category,
+            "symbol": symbol,
+        })
+        for ticker in data:
+            if ticker["symbol"] == symbol:
+                return {
+                    "last": float(ticker["lastPrice"]),
+                    "change24h": float(ticker.get("price24hPcnt", 0) or 0),
+                }
+        raise RuntimeError(f"Ticker not found: {symbol}")
 
-    def get_contracts(self, symbol, product_type):
-        data = self._request("GET", "/api/v2/mix/market/contracts", {
-            "productType": product_type, "symbol": symbol})
-        c = data[0]
+    def get_contracts(self, symbol, category):
+        data = self._request("GET", "/api/v3/market/instruments", {
+            "category": category,
+            "symbol": symbol,
+        })
+        contract = next((item for item in data if item.get("symbol") == symbol), None)
+        if contract is None:
+            raise RuntimeError(f"Instrument not found: {category} {symbol}")
+        volume_place = int(contract.get("quantityPrecision") or 0)
         return {
-            "volume_place": int(c.get("volumePlace", 0)),
-            "price_place": int(c.get("pricePlace", 0)),
-            "min_trade_num": float(c.get("minTradeNum", 0.001)),
-            "size_multiplier": float(c.get("sizeMultiplier", 0.001)),
+            "volume_place": volume_place,
+            "price_place": int(contract.get("pricePrecision") or 0),
+            "min_trade_num": float(contract.get("minOrderQty") or 0),
+            "min_order_amount": float(contract.get("minOrderAmount") or 0),
+            "size_multiplier": float(
+                contract.get("quantityMultiplier") or 10 ** (-volume_place)
+            ),
+            "price_multiplier": float(contract.get("priceMultiplier") or 0),
         }
 
-    # ---------- hesap ----------
-    def account_summary(self, product_type):
-        accounts = self._request("GET", "/api/v2/mix/account/accounts", {"productType": product_type})
-        for a in accounts:
-            if a.get("marginCoin") == "USDT":
-                return {
-                    "equity": float(a.get("accountEquity", 0)),
-                    "available": float(a.get("available", 0)),
-                    "unrealized_pnl": float(a.get("unrealizedPL", 0)),
-                }
-        return {"equity": 0.0, "available": 0.0, "unrealized_pnl": 0.0}
+    # ---------- authenticated account data ----------
+    def account_summary(self, category=None):
+        data = self._request("GET", "/api/v3/account/assets", auth=True)
+        assets = data.get("assets", [])
+        usdt_asset = next((asset for asset in assets if asset.get("coin") == "USDT"), {})
+        return {
+            "equity": float(data.get("usdtEquity") or data.get("accountEquity") or 0),
+            "available": float(usdt_asset.get("available") or data.get("effEquity") or 0),
+            "unrealized_pnl": float(
+                data.get("usdtUnrealisedPnl") or data.get("unrealisedPnl") or 0
+            ),
+        }
 
-    def set_leverage(self, symbol, product_type, leverage):
-        self._request("POST", "/api/v2/mix/account/set-leverage", body={
-            "symbol": symbol, "productType": product_type,
-            "marginMode": "crossed", "marginCoin": "USDT", "lever": str(leverage),
+    def get_account_settings(self):
+        if self._account_settings is None:
+            self._account_settings = self._request(
+                "GET", "/api/v3/account/settings", auth=True
+            ) or {}
+        return self._account_settings
+
+    def get_hold_mode(self):
+        if self.hold_mode not in {"one_way_mode", "hedge_mode"}:
+            self.hold_mode = self.get_account_settings().get("holdMode")
+        if self.hold_mode not in {"one_way_mode", "hedge_mode"}:
+            raise RuntimeError("Bitget V3 did not return a supported holdMode.")
+        return self.hold_mode
+
+    def get_positions(self, category):
+        data = self._request("GET", "/api/v3/position/current-position", {
+            "category": category,
         }, auth=True)
+        raw_positions = data.get("list", []) if isinstance(data, dict) else []
+        for position in raw_positions:
+            if position.get("holdMode") in {"one_way_mode", "hedge_mode"}:
+                self.hold_mode = position["holdMode"]
+                break
+        if self.hold_mode not in {"one_way_mode", "hedge_mode"}:
+            self.get_hold_mode()
 
-    def get_positions(self, product_type):
-        data = self._request("GET", "/api/v2/mix/position/all-position", {
-            "productType": product_type, "marginCoin": "USDT"})
-        out = []
-        for p in data:
-            total = float(p.get("total", 0))
+        positions = []
+        for position in raw_positions:
+            total = float(position.get("total", 0) or 0)
             if total <= 0:
                 continue
-            out.append({
-                "symbol": p["symbol"],
-                "side": "long" if p.get("holdSide") == "long" else "short",
+            side = position.get("posSide")
+            if side not in {"long", "short"}:
+                raise RuntimeError(
+                    f"Unsupported position side from Bitget V3 for {position.get('symbol')}: {side}"
+                )
+            positions.append({
+                "symbol": position["symbol"],
+                "side": side,
                 "size": total,
-                "available": float(p.get("available", 0)),
-                "entry": float(p.get("openPriceAvg") or p.get("avgOpenPrice") or 0),
-                "unrealized_pnl": float(p.get("unrealizedPL", 0)),
-                "leverage": p.get("lever", ""),
+                "available": float(position.get("available", 0) or 0),
+                "entry": float(position.get("avgPrice", 0) or 0),
+                "unrealized_pnl": float(position.get("unrealisedPnl", 0) or 0),
+                "leverage": position.get("leverage", ""),
+                "hold_mode": position.get("holdMode", self.hold_mode),
             })
-        return out
+        return positions
 
-    # ---------- emir ----------
-    def place_order(self, symbol, product_type, side, trade_side, size, sl=None, tp=None):
-        """side: buy/sell, trade_side: open/close, size: coin miktarı."""
+    # ---------- authenticated trading ----------
+    def set_leverage(self, symbol, category, leverage):
+        return self._request("POST", "/api/v3/account/set-leverage", body={
+            "category": category,
+            "symbol": symbol,
+            "leverage": str(leverage),
+        }, auth=True)
+
+    def place_order(self, symbol, category, side, trade_side, size, sl=None, tp=None):
+        """Submit a UTA V3 futures market order, or print it in dry-run."""
+        if trade_side not in {"open", "close"}:
+            raise ValueError("trade_side must be 'open' or 'close'")
+        if side not in {"buy", "sell"}:
+            raise ValueError("side must be 'buy' or 'sell'")
+
         body = {
-            "symbol": symbol, "productType": product_type,
-            "marginMode": "crossed", "marginCoin": "USDT",
-            "size": str(size), "side": side, "tradeSide": trade_side,
-            "orderType": "market", "force": "gtc",
+            "category": category,
+            "symbol": symbol,
+            "qty": str(size),
+            "side": side,
+            "orderType": "market",
+            "clientOid": uuid.uuid4().hex,
         }
-        if sl:
-            body["presetStopLossPrice"] = str(sl)
-        if tp:
-            body["presetStopSurplusPrice"] = str(tp)
+        hold_mode = self.get_hold_mode()
+        if hold_mode == "hedge_mode":
+            if trade_side == "open":
+                body["posSide"] = "long" if side == "buy" else "short"
+            else:
+                body["posSide"] = "long" if side == "sell" else "short"
+        elif trade_side == "close":
+            body["reduceOnly"] = "yes"
+
+        if trade_side == "open":
+            if sl is not None:
+                body.update({"stopLoss": str(sl), "slOrderType": "market"})
+            if tp is not None:
+                body.update({"takeProfit": str(tp), "tpOrderType": "market"})
+
         if self.dry_run:
-            print(f"[DRY-RUN] order {symbol} {side} {trade_side} size={size} sl={sl} tp={tp}")
+            print(
+                f"[DRY-RUN] order {symbol} {side} {trade_side} qty={size} "
+                f"holdMode={hold_mode} sl={sl} tp={tp}"
+            )
             return {"orderId": "dry-run"}
-        return self._request("POST", "/api/v2/mix/order/place-order", body=body, auth=True)
+        return self._request(
+            "POST", "/api/v3/trade/place-order", body=body, auth=True
+        )

@@ -14,6 +14,12 @@ def _round_step(value, step):
     return math.floor(value / step) * step
 
 
+def _round_up_step(value, step):
+    if step <= 0:
+        return value
+    return math.ceil(value / step - 1e-12) * step
+
+
 def manage_symbol(client, symbol, product_type, analysis):
     actions = []
     positions = client.get_positions(product_type)
@@ -57,18 +63,24 @@ def manage_symbol(client, symbol, product_type, analysis):
         qty = max_notional / price
 
     qty = _round_step(qty, contract["size_multiplier"])
-    if qty < contract["min_trade_num"]:
+    min_qty = contract["min_trade_num"]
+    if price > 0 and contract.get("min_order_amount", 0) > 0:
+        min_qty = max(min_qty, contract["min_order_amount"] / price)
+    if qty < min_qty:
         actions.append("Risk miktari minimum islem boyutunun altinda, islem atlandi")
         return actions
     qty = round(qty, contract["volume_place"])
-    sl = round(
-        price - stop_dist if signal == "long" else price + stop_dist,
-        contract["price_place"],
-    )
-    tp = round(
-        price + TP_ATR_MULT * atr if signal == "long" else price - TP_ATR_MULT * atr,
-        contract["price_place"],
-    )
+    price_step = contract.get("price_multiplier") or 10 ** (-contract["price_place"])
+    sl_raw = price - stop_dist if signal == "long" else price + stop_dist
+    tp_raw = price + TP_ATR_MULT * atr if signal == "long" else price - TP_ATR_MULT * atr
+    if signal == "long":
+        sl = _round_step(sl_raw, price_step)
+        tp = _round_up_step(tp_raw, price_step)
+    else:
+        sl = _round_up_step(sl_raw, price_step)
+        tp = _round_step(tp_raw, price_step)
+    sl = round(sl, contract["price_place"])
+    tp = round(tp, contract["price_place"])
     if not client.dry_run:
         client.set_leverage(symbol, product_type, LEVERAGE)
     side = "buy" if signal == "long" else "sell"

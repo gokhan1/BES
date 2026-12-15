@@ -1,0 +1,192 @@
+import base64
+import hashlib
+import hmac
+import json
+import unittest
+from unittest.mock import patch
+
+from bitget_client import BitgetClient
+
+
+class FakeResponse:
+    def __init__(self, data):
+        self.data = data
+
+    def raise_for_status(self):
+        return None
+
+    def json(self):
+        return self.data
+
+
+class FakeSession:
+    def __init__(self, responses):
+        self.responses = list(responses)
+        self.calls = []
+
+    def request(self, method, url, headers=None, data=None, timeout=None):
+        self.calls.append({
+            "method": method,
+            "url": url,
+            "headers": headers or {},
+            "body": data,
+            "timeout": timeout,
+        })
+        if not self.responses:
+            raise AssertionError(f"Unexpected request: {method} {url}")
+        return FakeResponse(self.responses.pop(0))
+
+
+def api_response(data):
+    return {"code": "00000", "msg": "success", "data": data}
+
+
+class BitgetClientV3Tests(unittest.TestCase):
+    def client(self, responses=(), dry_run=False):
+        client = BitgetClient("api-key", "secret-key", "phrase", dry_run=dry_run)
+        client.session = FakeSession(responses)
+        return client
+
+    def test_signature_includes_question_mark_before_query(self):
+        client = self.client()
+        with patch("bitget_client.time.time", return_value=1234.567):
+            headers = client._headers(
+                "GET",
+                "/api/v3/position/current-position",
+                "category=USDT-FUTURES",
+                "",
+            )
+        timestamp = "1234567"
+        prehash = timestamp + "GET/api/v3/position/current-position?category=USDT-FUTURES"
+        expected = base64.b64encode(
+            hmac.new(b"secret-key", prehash.encode(), hashlib.sha256).digest()
+        ).decode()
+        self.assertEqual(headers["ACCESS-SIGN"], expected)
+        self.assertEqual(headers["ACCESS-KEY"], "api-key")
+
+    def test_request_sorts_query_params_for_url_and_signature(self):
+        client = self.client([api_response({"list": []})])
+        client._request("GET", "/api/v3/position/current-position", {
+            "symbol": "BTCUSDT",
+            "category": "USDT-FUTURES",
+        }, auth=True)
+        call = client.session.calls[0]
+        self.assertTrue(call["url"].endswith("?category=USDT-FUTURES&symbol=BTCUSDT"))
+        self.assertTrue(call["headers"]["ACCESS-SIGN"])
+
+    def test_account_assets_is_v3_and_signed(self):
+        payload = {
+            "usdtEquity": "120.5",
+            "effEquity": "110.2",
+            "usdtUnrealisedPnl": "3.1",
+            "assets": [{"coin": "USDT", "available": "90.4"}],
+        }
+        client = self.client([api_response(payload)])
+        summary = client.account_summary("USDT-FUTURES")
+        self.assertEqual(summary, {"equity": 120.5, "available": 90.4, "unrealized_pnl": 3.1})
+        call = client.session.calls[0]
+        self.assertTrue(call["url"].endswith("/api/v3/account/assets"))
+        self.assertEqual(call["headers"]["ACCESS-KEY"], "api-key")
+
+    def test_positions_v3_are_signed_and_set_hold_mode(self):
+        payload = {"list": [{
+            "symbol": "BTCUSDT", "holdMode": "hedge_mode", "posSide": "long",
+            "total": "0.02", "available": "0.02", "avgPrice": "60000",
+            "unrealisedPnl": "4.5", "leverage": "10",
+        }]}
+        client = self.client([api_response(payload)])
+        positions = client.get_positions("USDT-FUTURES")
+        self.assertEqual(positions[0]["side"], "long")
+        self.assertEqual(positions[0]["size"], 0.02)
+        self.assertEqual(client.hold_mode, "hedge_mode")
+        call = client.session.calls[0]
+        self.assertIn("/api/v3/position/current-position?category=USDT-FUTURES", call["url"])
+        self.assertEqual(call["headers"]["ACCESS-KEY"], "api-key")
+
+    def test_empty_positions_reads_account_settings_for_hold_mode(self):
+        client = self.client([
+            api_response({"list": []}),
+            api_response({"holdMode": "one_way_mode"}),
+        ])
+        self.assertEqual(client.get_positions("USDT-FUTURES"), [])
+        self.assertEqual(client.hold_mode, "one_way_mode")
+        self.assertTrue(all(call["headers"].get("ACCESS-KEY") == "api-key" for call in client.session.calls))
+        self.assertTrue(client.session.calls[1]["url"].endswith("/api/v3/account/settings"))
+
+    def test_v3_public_market_data_and_instrument_mapping(self):
+        candles = [
+            ["3000", "3", "4", "2", "3.5", "30", "100"],
+            ["1000", "1", "2", "0.5", "1.5", "10", "20"],
+        ]
+        instrument = [{
+            "symbol": "BTCUSDT", "quantityPrecision": "4", "pricePrecision": "1",
+            "minOrderQty": "0.0001", "minOrderAmount": "5",
+            "quantityMultiplier": "0.0001", "priceMultiplier": "0.1",
+        }]
+        client = self.client([api_response(candles), api_response(instrument)])
+        parsed = client.get_candles("BTCUSDT", "USDT-FUTURES", "15m", limit=2)
+        self.assertEqual([c["ts"] for c in parsed], [1000, 3000])
+        contract = client.get_contracts("BTCUSDT", "USDT-FUTURES")
+        self.assertEqual(contract["size_multiplier"], 0.0001)
+        self.assertEqual(contract["min_order_amount"], 5.0)
+        self.assertIn("/api/v3/market/candles?", client.session.calls[0]["url"])
+        self.assertIn("/api/v3/market/instruments?", client.session.calls[1]["url"])
+        self.assertNotIn("ACCESS-KEY", client.session.calls[0]["headers"])
+
+    def test_hedge_mode_v3_open_order_payload(self):
+        client = self.client([api_response({"orderId": "123", "clientOid": "x"})])
+        client.hold_mode = "hedge_mode"
+        client.place_order("BTCUSDT", "USDT-FUTURES", "buy", "open", 0.01, sl=59000, tp=62000)
+        call = client.session.calls[0]
+        body = json.loads(call["body"])
+        self.assertEqual(call["url"], "https://api.bitget.com/api/v3/trade/place-order")
+        self.assertEqual(body["category"], "USDT-FUTURES")
+        self.assertEqual(body["qty"], "0.01")
+        self.assertEqual(body["posSide"], "long")
+        self.assertEqual(body["stopLoss"], "59000")
+        self.assertEqual(body["takeProfit"], "62000")
+        self.assertNotIn("productType", body)
+        self.assertNotIn("tradeSide", body)
+        self.assertEqual(call["headers"]["ACCESS-KEY"], "api-key")
+
+    def test_set_leverage_uses_v3_payload_and_signed_auth(self):
+        client = self.client([api_response({})])
+        client.set_leverage("BTCUSDT", "USDT-FUTURES", 10)
+        call = client.session.calls[0]
+        self.assertEqual(call["method"], "POST")
+        self.assertEqual(call["url"], "https://api.bitget.com/api/v3/account/set-leverage")
+        self.assertEqual(json.loads(call["body"]), {
+            "category": "USDT-FUTURES", "symbol": "BTCUSDT", "leverage": "10",
+        })
+        self.assertEqual(call["headers"]["ACCESS-KEY"], "api-key")
+
+    def test_one_way_mode_close_uses_reduce_only(self):
+        client = self.client([api_response({"orderId": "123", "clientOid": "x"})])
+        client.hold_mode = "one_way_mode"
+        client.place_order("BTCUSDT", "USDT-FUTURES", "sell", "close", 0.01)
+        body = json.loads(client.session.calls[0]["body"])
+        self.assertEqual(body["reduceOnly"], "yes")
+        self.assertNotIn("posSide", body)
+
+    def test_hedge_mode_close_sets_matching_pos_side(self):
+        client = self.client([api_response({"orderId": "123", "clientOid": "x"})])
+        client.hold_mode = "hedge_mode"
+        client.place_order("BTCUSDT", "USDT-FUTURES", "sell", "close", 0.01)
+        body = json.loads(client.session.calls[0]["body"])
+        self.assertEqual(body["posSide"], "long")
+
+    def test_dry_run_blocks_all_mutations(self):
+        client = self.client(dry_run=True)
+        client.hold_mode = "hedge_mode"
+        client.set_leverage("BTCUSDT", "USDT-FUTURES", 10)
+        client.place_order("BTCUSDT", "USDT-FUTURES", "buy", "open", 0.01, sl=59000, tp=62000)
+        self.assertEqual(client.session.calls, [])
+
+    def test_error_40006_does_not_expose_credentials(self):
+        client = self.client([{"code": "40006", "msg": "Invalid ACCESS_KEY"}])
+        with self.assertRaisesRegex(RuntimeError, "40006.*BITGET_API_KEY"):
+            client.account_summary("USDT-FUTURES")
+
+
+if __name__ == "__main__":
+    unittest.main()
