@@ -18,15 +18,34 @@ GRANULARITY = "15m"
 
 def main():
     dry_run = os.getenv("BES_DRY_RUN", "0") == "1"
+    tg_token = os.getenv("TELEGRAM_BOT_TOKEN")
+    tg_chat = os.getenv("TELEGRAM_CHAT_ID")
     client = BitgetClient(
         api_key=os.getenv("BITGET_API_KEY", ""),
         secret=os.getenv("BITGET_SECRET", ""),
         passphrase=os.getenv("BITGET_PASSPHRASE", ""),
         dry_run=dry_run,
     )
+    try:
+        account = client.account_summary(PRODUCT_TYPE)
+    except Exception as e:
+        error_text = (
+            "BES BOT BAŞLANGIÇ HATASI\n"
+            f"Bitget hesap doğrulaması başarısız: {e}\n"
+            "BITGET_API_KEY, BITGET_SECRET ve BITGET_PASSPHRASE değerlerini "
+            "aynı etkin Bitget API kaydından kontrol et."
+        )
+        print(error_text, file=sys.stderr)
+        if tg_token and tg_chat:
+            try:
+                send_telegram(tg_token, tg_chat, error_text)
+            except Exception as telegram_error:
+                print(f"Telegram hatasi: {telegram_error}", file=sys.stderr)
+        raise
+
     report = {
         "time": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC"),
-        "account": client.account_summary(PRODUCT_TYPE),
+        "account": account,
         "symbols": [],
     }
     for symbol in SYMBOLS:
@@ -42,8 +61,6 @@ def main():
 
     text = build_report(report)
     print(text)
-    tg_token = os.getenv("TELEGRAM_BOT_TOKEN")
-    tg_chat = os.getenv("TELEGRAM_CHAT_ID")
     if tg_token and tg_chat:
         try:
             send_telegram(tg_token, tg_chat, text)

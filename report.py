@@ -29,4 +29,8 @@ def build_report(report):
 
 def send_telegram(token, chat_id, text):
     url = f"https://api.telegram.org/bot{token}/sendMessage"
-    requests.post(url, data={"chat_id": chat_id, "text": text}, timeout=15)
+    response = requests.post(url, data={"chat_id": chat_id, "text": text}, timeout=15)
+    response.raise_for_status()
+    result = response.json()
+    if not result.get("ok"):
+        raise RuntimeError(f"Telegram API hatasi: {result.get('description', 'bilinmeyen hata')}")

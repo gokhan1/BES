@@ -61,11 +61,16 @@ def manage_symbol(client, symbol, product_type, analysis):
         actions.append("Risk miktari minimum islem boyutunun altinda, islem atlandi")
         return actions
     qty = round(qty, contract["volume_place"])
-    sl = round(price - stop_dist, contract["price_place"]) if signal == "long" \
-        else round(price + stop_dist, contract["price_place"])
-    tp = round(price + TP_ATR_MULT * atr, contract["price_place"]) if signal == "long" \
-        else round(price - TP_ATR_MULT * atr, contract["price_place"])
-    client.set_leverage(symbol, product_type, LEVERAGE)
+    sl = round(
+        price - stop_dist if signal == "long" else price + stop_dist,
+        contract["price_place"],
+    )
+    tp = round(
+        price + TP_ATR_MULT * atr if signal == "long" else price - TP_ATR_MULT * atr,
+        contract["price_place"],
+    )
+    if not client.dry_run:
+        client.set_leverage(symbol, product_type, LEVERAGE)
     side = "buy" if signal == "long" else "sell"
     client.place_order(symbol, product_type, side, "open", qty, sl=sl, tp=tp)
     actions.append(
