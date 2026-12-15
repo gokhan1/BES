@@ -89,6 +89,8 @@ class BitgetClient:
             "interval": interval,
             "limit": str(limit),
         })
+        if not isinstance(data, list):
+            raise RuntimeError(f"Bitget V3 candles returned no array for {category} {symbol}.")
         candles = [
             {
                 "ts": int(candle[0]),
@@ -107,6 +109,8 @@ class BitgetClient:
             "category": category,
             "symbol": symbol,
         })
+        if not isinstance(data, list):
+            raise RuntimeError(f"Bitget V3 tickers returned no array for {category} {symbol}.")
         for ticker in data:
             if ticker["symbol"] == symbol:
                 return {
@@ -120,6 +124,8 @@ class BitgetClient:
             "category": category,
             "symbol": symbol,
         })
+        if not isinstance(data, list):
+            raise RuntimeError(f"Bitget V3 instruments returned no array for {category} {symbol}.")
         contract = next((item for item in data if item.get("symbol") == symbol), None)
         if contract is None:
             raise RuntimeError(f"Instrument not found: {category} {symbol}")
@@ -166,7 +172,7 @@ class BitgetClient:
         data = self._request("GET", "/api/v3/position/current-position", {
             "category": category,
         }, auth=True)
-        raw_positions = data.get("list", []) if isinstance(data, dict) else []
+        raw_positions = (data.get("list") or []) if isinstance(data, dict) else []
         for position in raw_positions:
             if position.get("holdMode") in {"one_way_mode", "hedge_mode"}:
                 self.hold_mode = position["holdMode"]

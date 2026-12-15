@@ -113,6 +113,14 @@ class BitgetClientV3Tests(unittest.TestCase):
         self.assertTrue(all(call["headers"].get("ACCESS-KEY") == "api-key" for call in client.session.calls))
         self.assertTrue(client.session.calls[1]["url"].endswith("/api/v3/account/settings"))
 
+    def test_null_position_list_is_treated_as_no_open_positions(self):
+        client = self.client([
+            api_response({"list": None}),
+            api_response({"holdMode": "one_way_mode"}),
+        ])
+        self.assertEqual(client.get_positions("USDT-FUTURES"), [])
+        self.assertEqual(client.hold_mode, "one_way_mode")
+
     def test_v3_public_market_data_and_instrument_mapping(self):
         candles = [
             ["3000", "3", "4", "2", "3.5", "30", "100"],
@@ -132,6 +140,14 @@ class BitgetClientV3Tests(unittest.TestCase):
         self.assertIn("/api/v3/market/candles?", client.session.calls[0]["url"])
         self.assertIn("/api/v3/market/instruments?", client.session.calls[1]["url"])
         self.assertNotIn("ACCESS-KEY", client.session.calls[0]["headers"])
+
+    def test_null_market_arrays_return_clear_errors(self):
+        candles_client = self.client([api_response(None)])
+        with self.assertRaisesRegex(RuntimeError, "candles returned no array"):
+            candles_client.get_candles("BTCUSDT", "USDT-FUTURES", "15m")
+        instruments_client = self.client([api_response(None)])
+        with self.assertRaisesRegex(RuntimeError, "instruments returned no array"):
+            instruments_client.get_contracts("BTCUSDT", "USDT-FUTURES")
 
     def test_hedge_mode_v3_open_order_payload(self):
         client = self.client([api_response({"orderId": "123", "clientOid": "x"})])
