@@ -13,11 +13,12 @@ from datetime import datetime, timezone
 from bitget_client import BitgetClient
 from report import send_telegram
 from spot_strategy import analyze_spot
+from spot_symbols import DEFAULT_SPOT_SYMBOLS_CSV
 
 
 SYMBOLS = [
     s.strip().upper()
-    for s in os.getenv("BES_SPOT_SYMBOLS", "BTCUSDT,ETHUSDT,SOLUSDT").split(",")
+    for s in os.getenv("BES_SPOT_SYMBOLS", DEFAULT_SPOT_SYMBOLS_CSV).split(",")
     if s.strip()
 ]
 STATE_FILE = os.getenv("BES_SPOT_STATE_FILE", "bes_spot_state.json")
