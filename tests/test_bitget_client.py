@@ -204,6 +204,24 @@ class BitgetClientV3Tests(unittest.TestCase):
         })
         self.assertEqual(call["headers"]["ACCESS-KEY"], "api-key")
 
+    def test_spot_order_payload_uses_v3_spot_category(self):
+        client = self.client([api_response({"orderId": "123", "clientOid": "x"})])
+        client.place_spot_order("BTCUSDT", "buy", 5)
+        call = client.session.calls[0]
+        body = json.loads(call["body"])
+        self.assertEqual(call["url"], "https://api.bitget.com/api/v3/trade/place-order")
+        self.assertEqual(body["category"], "SPOT")
+        self.assertEqual(body["symbol"], "BTCUSDT")
+        self.assertEqual(body["side"], "buy")
+        self.assertEqual(body["qty"], "5")
+        self.assertEqual(body["orderType"], "market")
+        self.assertEqual(call["headers"]["ACCESS-KEY"], "api-key")
+
+    def test_spot_order_rejects_invalid_side(self):
+        client = self.client(dry_run=True)
+        with self.assertRaisesRegex(ValueError, "side must be"):
+            client.place_spot_order("BTCUSDT", "short", 1)
+
     def test_one_way_mode_close_uses_reduce_only(self):
         client = self.client([api_response({"orderId": "123", "clientOid": "x"})])
         client.hold_mode = "one_way_mode"

@@ -1,0 +1,53 @@
+name: BES Spot Bot
+on:
+  schedule:
+    - cron: "*/15 * * * *"
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "run: botu calistir | backtest: gecmis veri testi"
+        default: "run"
+        type: choice
+        options:
+          - run
+          - backtest
+
+concurrency:
+  group: bes-spot
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+      - name: Run backtest
+        if: ${{ inputs.mode == 'backtest' }}
+        run: python backtest_spot.py
+      - name: Run BES Spot Bot
+        if: ${{ inputs.mode != 'backtest' }}
+        env:
+          BITGET_API_KEY: ${{ secrets.BITGET_API_KEY }}
+          BITGET_SECRET: ${{ secrets.BITGET_SECRET }}
+          BITGET_PASSPHRASE: ${{ secrets.BITGET_PASSPHRASE }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          BES_SPOT_TRADE_AMOUNT: "5"
+          BES_DRY_RUN: "1"
+        run: python spot_bot.py
+      - name: Commit state
+        if: ${{ inputs.mode != 'backtest' }}
+        run: |
+          git config user.name "bes-bot"
+          git config user.email "bot@users.noreply.github.com"
+          git add bes_spot_state.json
+          git diff --cached --quiet || (git commit -m "spot state [skip ci]" && git push)
