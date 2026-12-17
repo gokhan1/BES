@@ -19,6 +19,9 @@ Bitget Unified Trading Account (UTA) V3 üzerinde vadeli işlem stratejisi ve 50
 
 `/pause` yeni spot alımlarını durdurur; takip edilen pozisyonların TP/SL satışları devam eder. `/resume` yeni alımları yeniden açar; sinyal ve risk kontrollerini atlamaz. `/positions` botun state dosyasında takip ettiği spot pozisyonları gösterir.
 
+## Railway sürekli çalışma
+`railway_bot.py`, spot botunu varsayılan olarak her 15 dakikada bir çağıran uzun süreli Python sürecidir. Railway’de bu repoyu Dockerfile ile deploy et; Worker hizmet türünde çalıştır. Aşağıdaki ortam değişkenlerini Railway Variables bölümüne ekle: `BITGET_API_KEY`, `BITGET_SECRET`, `BITGET_PASSPHRASE`, `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`, `BES_DRY_RUN=0`, `BES_SPOT_TRADE_AMOUNT=5`. `BES_SPOT_STATE_FILE` kalıcı hacme bağlı bir dosya yolu olabilir; aksi halde pozisyon takip durumu servis yeniden başlatıldığında kaybolabilir.
+
 ## Telegram hesap/PnL raporu
 Rapor, coin bazında açık futures miktarı, yönü, giriş/mark fiyatı ve anlık PnL'yi; açık futures PnL toplamını; UTC gününün kapanmış futures pozisyon net PnL'sini (ücret ve funding dahil); ayrıca UTA asset listesindeki coin miktarı ve yaklaşık güncel USD değerini gösterir. Bitget'in asset endpoint'i UTA varlıklarını listeler ve `usdValue` USD cinsindendir.
 
