@@ -278,6 +278,27 @@ class BitgetClient:
 
         return {"net_pnl": net_pnl, "closed_positions": closed_positions}
 
+    # ---------- spot trading ----------
+    def place_spot_order(self, symbol, side, qty):
+        """Spot market emri. buy: qty USDT cinsinden; sell: base coin cinsinden."""
+        if side not in {"buy", "sell"}:
+            raise ValueError("side must be 'buy' or 'sell'")
+
+        body = {
+            "category": "SPOT",
+            "symbol": symbol,
+            "qty": str(qty),
+            "side": side,
+            "orderType": "market",
+            "clientOid": uuid.uuid4().hex,
+        }
+        if self.dry_run:
+            print(f"[DRY-RUN] spot order {symbol} {side} qty={qty}")
+            return {"orderId": "dry-run"}
+        return self._request(
+            "POST", "/api/v3/trade/place-order", body=body, auth=True
+        )
+
     # ---------- authenticated trading ----------
     def set_leverage(self, symbol, category, leverage):
         return self._request("POST", "/api/v3/account/set-leverage", body={
