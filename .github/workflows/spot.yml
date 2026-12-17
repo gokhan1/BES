@@ -41,7 +41,8 @@ jobs:
           BITGET_PASSPHRASE: ${{ secrets.BITGET_PASSPHRASE }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
-          BES_SPOT_TRADE_AMOUNT: "5"
+          BES_SPOT_MIN_TRADE_AMOUNT: "5"
+          BES_SPOT_TRADE_AMOUNT: "10"
           BES_DRY_RUN: "0"
         run: python spot_bot.py
       - name: Commit state

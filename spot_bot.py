@@ -22,7 +22,13 @@ SYMBOLS = [
     if s.strip()
 ]
 STATE_FILE = os.getenv("BES_SPOT_STATE_FILE", "bes_spot_state.json")
-TRADE_AMOUNT = float(os.getenv("BES_SPOT_TRADE_AMOUNT", "5"))
+MIN_TRADE_AMOUNT = float(os.getenv("BES_SPOT_MIN_TRADE_AMOUNT", "5"))
+MAX_TRADE_AMOUNT = float(os.getenv("BES_SPOT_TRADE_AMOUNT", "10"))
+if MIN_TRADE_AMOUNT <= 0 or MAX_TRADE_AMOUNT < MIN_TRADE_AMOUNT:
+    raise ValueError(
+        "Spot trade amounts must satisfy 0 < BES_SPOT_MIN_TRADE_AMOUNT "
+        "<= BES_SPOT_TRADE_AMOUNT."
+    )
 TRAILING_STOP_PCT = float(os.getenv("BES_SPOT_TRAILING_STOP_PCT", "0.01"))
 if not 0 < TRAILING_STOP_PCT < 1:
     raise ValueError("BES_SPOT_TRAILING_STOP_PCT must be between 0 and 1.")
@@ -119,6 +125,14 @@ def tracked_positions(state):
 def symbols_to_monitor(state, configured_symbols):
     positions = tracked_positions(state)
     return sorted(positions) if positions else list(configured_symbols)
+
+
+def select_trade_amount(available_usdt, allocation_remaining, min_order_amount=0):
+    capacity = min(float(available_usdt), float(allocation_remaining))
+    for amount in (MAX_TRADE_AMOUNT, MIN_TRADE_AMOUNT):
+        if amount <= capacity and amount >= float(min_order_amount or 0):
+            return amount
+    return None
 
 
 def remaining_allocation_usd(account, state):
@@ -264,7 +278,8 @@ def main(send_report=True):
     lines = [
         f"BES SPOT RAPORU - {datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M UTC')}",
         f"Mod: {'DRY-RUN (simulasyon)' if dry_run else 'CANLI'} | "
-        f"Yesil 15m mum girisi | iz suren stop %{TRAILING_STOP_PCT * 100:.1f}",
+        f"Yesil 15m mum girisi | islem {MIN_TRADE_AMOUNT:g}-{MAX_TRADE_AMOUNT:g} USDT | "
+        f"iz suren stop %{TRAILING_STOP_PCT * 100:.1f}",
     ]
     if positions:
         lines.append(
@@ -393,29 +408,24 @@ def main(send_report=True):
                     )
                 elif sig["buy"]:
                     min_amount = contract.get("min_order_amount", 0)
-                    if min_amount > 0 and TRADE_AMOUNT < min_amount:
+                    trade_amount = select_trade_amount(
+                        usdt_available, allocation_remaining, min_amount
+                    )
+                    if trade_amount is None:
                         lines.append(
-                            f" {symbol}: AL sinyali var ama TRADE_AMOUNT ({TRADE_AMOUNT:g}) "
-                            f"minimum emir tutarinin ({min_amount:g}) altinda"
-                        )
-                    elif usdt_available < TRADE_AMOUNT:
-                        lines.append(
-                            f" {symbol}: AL sinyali var ama USDT yetersiz "
-                            f"({usdt_available:.2f} < {TRADE_AMOUNT:g})"
-                        )
-                    elif allocation_remaining < TRADE_AMOUNT:
-                        lines.append(
-                            f" {symbol}: AL sinyali var ama acik pozisyon limiti "
-                            f"doldu (kalan limit {allocation_remaining:.2f} USDT, "
-                            f"gerekli {TRADE_AMOUNT:g} USDT)"
+                            f" {symbol}: AL sinyali var ama uygun bakiye yok "
+                            f"(kullanilabilir {usdt_available:.2f} USDT, "
+                            f"limit kalani {allocation_remaining:.2f} USDT, "
+                            f"islem araligi {MIN_TRADE_AMOUNT:g}-{MAX_TRADE_AMOUNT:g} USDT, "
+                            f"minimum emir {min_amount:g} USDT)"
                         )
                     else:
-                        client.place_spot_order(symbol, "buy", TRADE_AMOUNT)
+                        client.place_spot_order(symbol, "buy", trade_amount)
                         order_activity = True
-                        usdt_available -= TRADE_AMOUNT
-                        allocation_remaining -= TRADE_AMOUNT
+                        usdt_available -= trade_amount
+                        allocation_remaining -= trade_amount
                         est_qty = floor_to_step(
-                            TRADE_AMOUNT / price,
+                            trade_amount / price,
                             contract["volume_place"],
                         )
                         state[symbol] = {
@@ -427,7 +437,7 @@ def main(send_report=True):
                             "time": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M"),
                         }
                         lines.append(
-                            f" {symbol}: AL (market, {TRADE_AMOUNT:g} USDT) @ {price:g} | "
+                            f" {symbol}: AL (market, {trade_amount:g} USDT) @ {price:g} | "
                             "guncel 15m mum yesil"
                         )
                         position_opened = True

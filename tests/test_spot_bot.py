@@ -4,6 +4,7 @@ from spot_bot import (
     account_capital_usd,
     open_position_limit_usd,
     remaining_allocation_usd,
+    select_trade_amount,
     symbols_to_monitor,
     tracked_position_value,
     update_trailing_stop,
@@ -44,6 +45,19 @@ class SpotBotRiskLimitTests(unittest.TestCase):
             symbols_to_monitor({}, ["BTCUSDT", "ETHUSDT"]),
             ["BTCUSDT", "ETHUSDT"],
         )
+
+    def test_trade_sizing_uses_five_usdt_between_five_and_ten(self):
+        self.assertEqual(select_trade_amount(7, 7), 5)
+
+    def test_trade_sizing_uses_ten_usdt_when_available(self):
+        self.assertEqual(select_trade_amount(10, 10), 10)
+
+    def test_trade_sizing_waits_below_five_usdt(self):
+        self.assertIsNone(select_trade_amount(4.99, 20))
+
+    def test_trade_sizing_obeys_remaining_allocation_and_exchange_minimum(self):
+        self.assertEqual(select_trade_amount(20, 8), 5)
+        self.assertIsNone(select_trade_amount(20, 8, min_order_amount=6))
 
     def test_remaining_open_position_budget_is_full_capital_at_50_usd_or_less(self):
         account = {"equity": 100, "effective_equity_usd": 100, "assets": []}
