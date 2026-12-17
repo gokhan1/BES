@@ -22,7 +22,10 @@ SYMBOLS = [
     if s.strip()
 ]
 STATE_FILE = os.getenv("BES_SPOT_STATE_FILE", "bes_spot_state.json")
-TRADE_AMOUNT = float(os.getenv("BES_SPOT_TRADE_AMOUNT", "5"))
+MIN_TRADE_AMOUNT = float(os.getenv("BES_SPOT_TRADE_AMOUNT", "5"))
+MIN_COIN_QUANTITY = 0.05
+if MIN_TRADE_AMOUNT <= 0:
+    raise ValueError("BES_SPOT_TRADE_AMOUNT must be greater than 0.")
 TRAILING_STOP_PCT = float(os.getenv("BES_SPOT_TRAILING_STOP_PCT", "0.01"))
 if not 0 < TRAILING_STOP_PCT < 1:
     raise ValueError("BES_SPOT_TRAILING_STOP_PCT must be between 0 and 1.")
@@ -119,6 +122,38 @@ def tracked_positions(state):
 def symbols_to_monitor(state, configured_symbols):
     positions = tracked_positions(state)
     return sorted(positions) if positions else list(configured_symbols)
+
+
+def select_trade_amount(
+    capital_usd,
+    available_usdt,
+    allocation_remaining,
+    min_order_amount=0,
+    price=0,
+    symbol="",
+    volume_place=12,
+):
+    capital_usd = float(capital_usd)
+    if capital_usd > LOW_CAPITAL_THRESHOLD_USD and symbol in {"BTCUSDT", "ETHUSDT"}:
+        return None
+
+    target_amount = (
+        capital_usd * HIGH_CAPITAL_OPEN_ALLOCATION_PCT
+        if capital_usd > LOW_CAPITAL_THRESHOLD_USD
+        else MIN_TRADE_AMOUNT
+    )
+    capacity = min(float(available_usdt), float(allocation_remaining))
+    if (
+        target_amount > capacity
+        or target_amount < float(min_order_amount or 0)
+        or price <= 0
+    ):
+        return None
+
+    quantity = floor_to_step(target_amount / float(price), volume_place)
+    if capital_usd < 500 and quantity < MIN_COIN_QUANTITY:
+        return None
+    return target_amount
 
 
 def remaining_allocation_usd(account, state):
@@ -264,7 +299,9 @@ def main(send_report=True):
     lines = [
         f"BES SPOT RAPORU - {datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M UTC')}",
         f"Mod: {'DRY-RUN (simulasyon)' if dry_run else 'CANLI'} | "
-        f"Yesil 15m mum girisi | iz suren stop %{TRAILING_STOP_PCT * 100:.1f}",
+        f"Yesil 15m mum girisi | min islem {MIN_TRADE_AMOUNT:g} USDT | "
+        f"50 USDT ustu acik pozisyon limiti %{HIGH_CAPITAL_OPEN_ALLOCATION_PCT * 100:.0f} | "
+        f"iz suren stop %{TRAILING_STOP_PCT * 100:.1f}",
     ]
     if positions:
         lines.append(
@@ -289,6 +326,7 @@ def main(send_report=True):
 
     account = None
     account_error = None
+    capital = 0.0
     try:
         account = client.account_summary()
         usdt_available = account["available"]
@@ -393,29 +431,30 @@ def main(send_report=True):
                     )
                 elif sig["buy"]:
                     min_amount = contract.get("min_order_amount", 0)
-                    if min_amount > 0 and TRADE_AMOUNT < min_amount:
+                    trade_amount = select_trade_amount(
+                        capital,
+                        usdt_available,
+                        allocation_remaining,
+                        min_amount,
+                        price,
+                        symbol,
+                        contract["volume_place"],
+                    )
+                    if trade_amount is None:
                         lines.append(
-                            f" {symbol}: AL sinyali var ama TRADE_AMOUNT ({TRADE_AMOUNT:g}) "
-                            f"minimum emir tutarinin ({min_amount:g}) altinda"
-                        )
-                    elif usdt_available < TRADE_AMOUNT:
-                        lines.append(
-                            f" {symbol}: AL sinyali var ama USDT yetersiz "
-                            f"({usdt_available:.2f} < {TRADE_AMOUNT:g})"
-                        )
-                    elif allocation_remaining < TRADE_AMOUNT:
-                        lines.append(
-                            f" {symbol}: AL sinyali var ama acik pozisyon limiti "
-                            f"doldu (kalan limit {allocation_remaining:.2f} USDT, "
-                            f"gerekli {TRADE_AMOUNT:g} USDT)"
+                            f" {symbol}: AL sinyali var ama miktar/limit kosullari uygun degil "
+                            f"(kullanilabilir {usdt_available:.2f} USDT, "
+                            f"acik pozisyon limiti kalani {allocation_remaining:.2f} USDT, "
+                            f"minimum emir {min_amount:g} USDT, "
+                            f"miktar {MIN_COIN_QUANTITY:g} coin)"
                         )
                     else:
-                        client.place_spot_order(symbol, "buy", TRADE_AMOUNT)
+                        client.place_spot_order(symbol, "buy", trade_amount)
                         order_activity = True
-                        usdt_available -= TRADE_AMOUNT
-                        allocation_remaining -= TRADE_AMOUNT
+                        usdt_available -= trade_amount
+                        allocation_remaining -= trade_amount
                         est_qty = floor_to_step(
-                            TRADE_AMOUNT / price,
+                            trade_amount / price,
                             contract["volume_place"],
                         )
                         state[symbol] = {
@@ -427,7 +466,7 @@ def main(send_report=True):
                             "time": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M"),
                         }
                         lines.append(
-                            f" {symbol}: AL (market, {TRADE_AMOUNT:g} USDT) @ {price:g} | "
+                            f" {symbol}: AL (market, {trade_amount:g} USDT) @ {price:g} | "
                             "guncel 15m mum yesil"
                         )
                         position_opened = True
