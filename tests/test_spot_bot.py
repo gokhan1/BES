@@ -3,6 +3,7 @@ import unittest
 from spot_bot import (
     account_capital_usd,
     open_position_limit_usd,
+    reconcile_position_quantity,
     remaining_allocation_usd,
     select_trade_amount,
     symbols_to_monitor,
@@ -44,6 +45,40 @@ class SpotBotRiskLimitTests(unittest.TestCase):
         self.assertEqual(
             symbols_to_monitor({}, ["BTCUSDT", "ETHUSDT"]),
             ["BTCUSDT", "ETHUSDT"],
+        )
+
+    def test_manual_full_sale_clears_legacy_position_with_zero_balance(self):
+        position = {"qty": 0.001, "cost": 50000}
+        self.assertEqual(reconcile_position_quantity(position, 0, 8), 0)
+
+    def test_manual_full_sale_preserves_unrelated_preexisting_coin_balance(self):
+        position = {
+            "qty": 0.001,
+            "cost": 50000,
+            "base_balance_baseline": 0.02,
+        }
+        self.assertEqual(reconcile_position_quantity(position, 0.02, 8), 0)
+
+    def test_partial_manual_sale_reconciles_tracked_quantity_to_exchange_balance(self):
+        position = {
+            "qty": 0.001,
+            "cost": 50000,
+            "base_balance_baseline": 0.02,
+        }
+        self.assertEqual(
+            reconcile_position_quantity(position, 0.0204, 8),
+            0.0004,
+        )
+
+    def test_exchange_balance_reconciliation_does_not_inflate_bot_position(self):
+        position = {
+            "qty": 0.001,
+            "cost": 50000,
+            "base_balance_baseline": 0.02,
+        }
+        self.assertEqual(
+            reconcile_position_quantity(position, 0.03, 8),
+            0.001,
         )
 
     def test_low_capital_uses_five_usdt_when_coin_quantity_is_at_least_point_zero_five(self):
