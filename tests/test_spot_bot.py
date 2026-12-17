@@ -5,6 +5,7 @@ from spot_bot import (
     open_position_limit_usd,
     remaining_allocation_usd,
     tracked_position_value,
+    update_trailing_stop,
 )
 
 
@@ -39,6 +40,24 @@ class SpotBotRiskLimitTests(unittest.TestCase):
         state = {"BTCUSDT": {"qty": 0.0002, "cost": 50000}}
         self.assertEqual(open_position_limit_usd(account), 25)
         self.assertEqual(remaining_allocation_usd(account, state), 15)
+
+    def test_trailing_stop_starts_one_percent_below_entry(self):
+        position = {"cost": 100}
+        stop = update_trailing_stop(position, 100, 100, 0.01)
+        self.assertAlmostEqual(stop, 99)
+
+    def test_trailing_stop_only_moves_up_with_new_high(self):
+        position = {"cost": 100}
+        update_trailing_stop(position, 100, 100, 0.01)
+        stop = update_trailing_stop(position, 102, 103, 0.01)
+        self.assertAlmostEqual(stop, 101.97)
+        self.assertEqual(position["highest_price"], 103)
+
+    def test_trailing_stop_does_not_move_down_after_price_reversal(self):
+        position = {"cost": 100}
+        update_trailing_stop(position, 103, 103, 0.01)
+        stop = update_trailing_stop(position, 101.5, 101.5, 0.01)
+        self.assertAlmostEqual(stop, 101.97)
 
 
 if __name__ == "__main__":

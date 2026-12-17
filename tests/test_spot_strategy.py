@@ -4,21 +4,16 @@ from spot_strategy import analyze_spot
 
 
 class SpotStrategyTests(unittest.TestCase):
-    def test_oversold_below_bollinger_lower_band_is_buy(self):
-        candles = [
-            {"close": 100}
-            for _ in range(30)
-        ]
-        candles.extend({"close": 80} for _ in range(9))
-        candles.append({"close": 60})
+    def test_current_green_candle_is_buy_signal(self):
+        candles = [{"open": 100, "high": 102, "close": 101}]
         result = analyze_spot(candles)
-        self.assertLess(result["rsi"], 30)
-        self.assertLess(result["price"], result["bb_lower"])
         self.assertTrue(result["buy"])
+        self.assertEqual(result["price"], 101)
+        self.assertEqual(result["high"], 102)
 
-    def test_trend_filter_requires_enough_candles(self):
-        candles = [{"close": 100 - i * 0.1} for i in range(40)]
-        result = analyze_spot(candles, trend_filter=True)
+    def test_current_red_candle_is_not_buy_signal(self):
+        candles = [{"open": 100, "high": 101, "close": 99}]
+        result = analyze_spot(candles)
         self.assertFalse(result["buy"])
 
 
