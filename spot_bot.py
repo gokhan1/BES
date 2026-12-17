@@ -27,7 +27,8 @@ TP_PCT = float(os.getenv("BES_SPOT_TP_PCT", "0.02"))
 SL_PCT = float(os.getenv("BES_SPOT_SL_PCT", "0.05"))
 TREND_FILTER = os.getenv("BES_SPOT_TREND_FILTER", "0") == "1"
 GRANULARITY = "15m"
-MAX_OPEN_ALLOCATION_PCT = 0.15
+HIGH_CAPITAL_OPEN_ALLOCATION_PCT = 0.25
+LOW_CAPITAL_THRESHOLD_USD = 50.0
 BOT_CONTROL_KEY = "_bot_control"
 TELEGRAM_UPDATE_ID_KEY = "_telegram_update_id"
 COMMAND_HELP = (
@@ -92,8 +93,25 @@ def tracked_position_value(state):
 
 
 def remaining_allocation_usd(account, state):
-    allocation_limit = account_capital_usd(account) * MAX_OPEN_ALLOCATION_PCT
+    allocation_limit = open_position_limit_usd(account)
     return max(0.0, allocation_limit - tracked_position_value(state))
+
+
+def open_position_limit_usd(account):
+    capital = account_capital_usd(account)
+    if capital <= LOW_CAPITAL_THRESHOLD_USD:
+        return capital
+    return capital * HIGH_CAPITAL_OPEN_ALLOCATION_PCT
+
+
+def open_position_limit_text(account):
+    capital = account_capital_usd(account)
+    if capital <= LOW_CAPITAL_THRESHOLD_USD:
+        return f"{open_position_limit_usd(account):.2f} USDT (sermaye %{100:.0f})"
+    return (
+        f"{open_position_limit_usd(account):.2f} USDT "
+        f"(sermaye %{HIGH_CAPITAL_OPEN_ALLOCATION_PCT * 100:.0f})"
+    )
 
 
 def trading_paused(state):
@@ -158,11 +176,11 @@ def build_command_reply(command, state, dry_run, account=None, account_error=Non
         ]
         if account:
             capital = account_capital_usd(account)
-            limit = capital * MAX_OPEN_ALLOCATION_PCT
+            limit = open_position_limit_usd(account)
             allocated = tracked_position_value(state)
             lines.append(
-                f"Acik pozisyon limiti: {limit:.2f} USDT "
-                f"(%{MAX_OPEN_ALLOCATION_PCT * 100:.0f}); kullanilan: {allocated:.2f} USDT"
+                f"Acik pozisyon limiti: {open_position_limit_text(account)}; "
+                f"kullanilan: {allocated:.2f} USDT"
             )
             lines.append(f"Kullanilabilir USDT: {account['available']:.2f}")
         elif account_error:
@@ -241,12 +259,12 @@ def main():
         usdt_available = account["available"]
         assets = account.get("assets") or []
         capital = account_capital_usd(account)
-        allocation_limit = capital * MAX_OPEN_ALLOCATION_PCT
+        allocation_limit = open_position_limit_usd(account)
         allocated = tracked_position_value(state)
         allocation_remaining = remaining_allocation_usd(account, state)
         lines.append(
             f"Sermaye: {capital:.2f} USDT | Acik pozisyon limiti: "
-            f"{allocation_limit:.2f} USDT (%{MAX_OPEN_ALLOCATION_PCT * 100:.0f}) | "
+            f"{open_position_limit_text(account)} | "
             f"Kullanilan: {allocated:.2f} USDT"
         )
         lines.append(f"Kullanilabilir USDT: {usdt_available:.2f}")
@@ -333,7 +351,7 @@ def main():
                     )
                 elif allocation_remaining < TRADE_AMOUNT:
                     lines.append(
-                        f" {symbol}: AL sinyali var ama %15 acik pozisyon limiti "
+                        f" {symbol}: AL sinyali var ama acik pozisyon limiti "
                         f"doldu (kalan limit {allocation_remaining:.2f} USDT, "
                         f"gerekli {TRADE_AMOUNT:g} USDT)"
                     )
