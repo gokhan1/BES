@@ -1,5 +1,5 @@
 """
-BES Spot Bot - Bitget spot'ta dip alma / kar realizasyonu (long-only).
+BES Spot Bot - yesil 15m mum girisi ve yuzde bazli iz suren stop.
 
 Pozisyon durumu bes_spot_state.json dosyasinda tutulur.
 """
@@ -23,9 +23,9 @@ SYMBOLS = [
 ]
 STATE_FILE = os.getenv("BES_SPOT_STATE_FILE", "bes_spot_state.json")
 TRADE_AMOUNT = float(os.getenv("BES_SPOT_TRADE_AMOUNT", "5"))
-TP_PCT = float(os.getenv("BES_SPOT_TP_PCT", "0.02"))
-SL_PCT = float(os.getenv("BES_SPOT_SL_PCT", "0.05"))
-TREND_FILTER = os.getenv("BES_SPOT_TREND_FILTER", "0") == "1"
+TRAILING_STOP_PCT = float(os.getenv("BES_SPOT_TRAILING_STOP_PCT", "0.01"))
+if not 0 < TRAILING_STOP_PCT < 1:
+    raise ValueError("BES_SPOT_TRAILING_STOP_PCT must be between 0 and 1.")
 GRANULARITY = "15m"
 HIGH_CAPITAL_OPEN_ALLOCATION_PCT = 0.25
 LOW_CAPITAL_THRESHOLD_USD = 50.0
@@ -36,9 +36,9 @@ COMMAND_HELP = (
     "/status - bot modu ve limit durumu\n"
     "/balance - UTA ozsermaye ve kullanilabilir USDT\n"
     "/positions - botun takip ettigi spot pozisyonlar\n"
-    "/pause - yeni alimlari durdur (TP/SL satislari devam eder)\n"
+    "/pause - yeni alimlari durdur (iz suren stoplar devam eder)\n"
     "/resume - yeni alimlari yeniden etkinlestir\n"
-    "Komutlar GitHub Actions'in sonraki calismasinda islenir."
+    "Komutlar botun sonraki kontrolunde islenir."
 )
 
 
@@ -72,6 +72,23 @@ def available_base(assets, symbol):
     return 0.0
 
 
+def update_trailing_stop(position, price, candle_high, trailing_pct):
+    entry = float(position["cost"])
+    highest = max(
+        entry,
+        float(position.get("highest_price", entry)),
+        float(candle_high or price),
+        float(price),
+    )
+    stop = max(
+        float(position.get("stop_price", entry * (1 - trailing_pct))),
+        highest * (1 - trailing_pct),
+    )
+    position["highest_price"] = highest
+    position["stop_price"] = stop
+    return stop
+
+
 def account_capital_usd(account):
     assets_value = sum(
         float(asset.get("usd_value", 0) or 0)
@@ -87,9 +104,21 @@ def account_capital_usd(account):
 def tracked_position_value(state):
     return sum(
         float(position.get("qty", 0) or 0) * float(position.get("cost", 0) or 0)
-        for position in state.values()
-        if isinstance(position, dict) and "qty" in position and "cost" in position
+        for position in tracked_positions(state).values()
     )
+
+
+def tracked_positions(state):
+    return {
+        symbol: position
+        for symbol, position in state.items()
+        if isinstance(position, dict) and "qty" in position and "cost" in position
+    }
+
+
+def symbols_to_monitor(state, configured_symbols):
+    positions = tracked_positions(state)
+    return sorted(positions) if positions else list(configured_symbols)
 
 
 def remaining_allocation_usd(account, state):
@@ -163,7 +192,7 @@ def build_command_reply(command, state, dry_run, account=None, account_error=Non
     if command == "/help":
         return COMMAND_HELP
     if command == "/pause":
-        return "Yeni spot alimlari duraklatildi. Acik pozisyonlarin TP/SL satislari devam edecek."
+        return "Yeni spot alimlari duraklatildi. Acik pozisyonlarin iz suren stoplari devam edecek."
     if command == "/resume":
         return "Yeni spot alimlari yeniden etkin. Emirler yalnizca sinyal ve risk limitleri uygunsa verilir."
     if command == "/status":
@@ -216,7 +245,7 @@ def build_command_reply(command, state, dry_run, account=None, account_error=Non
     return "Komut taninmadi.\n\n" + COMMAND_HELP
 
 
-def main():
+def main(send_report=True):
     dry_run = os.getenv("BES_DRY_RUN", "1") == "1"
     tg_token = os.getenv("TELEGRAM_BOT_TOKEN")
     tg_chat = os.getenv("TELEGRAM_CHAT_ID")
@@ -227,14 +256,20 @@ def main():
         dry_run=dry_run,
     )
     state = load_state()
+    positions = tracked_positions(state)
+    symbols = symbols_to_monitor(state, SYMBOLS)
     telegram_poll_ok = False
+    order_activity = False
     pending_commands = []
     lines = [
         f"BES SPOT RAPORU - {datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M UTC')}",
         f"Mod: {'DRY-RUN (simulasyon)' if dry_run else 'CANLI'} | "
-        f"TP +{TP_PCT * 100:.1f}% / SL -{SL_PCT * 100:.1f}% | "
-        f"Trend filtresi: {'acik' if TREND_FILTER else 'kapali'}",
+        f"Yesil 15m mum girisi | iz suren stop %{TRAILING_STOP_PCT * 100:.1f}",
     ]
+    if positions:
+        lines.append(
+            f"Acik pozisyon takibi: {', '.join(symbols)}; yeni coin taramasi beklemede."
+        )
 
     if tg_token and tg_chat:
         try:
@@ -250,7 +285,7 @@ def main():
         lines.append("Telegram komut kanali ayarlanmamis; yeni alimlar guvenlik icin kapali.")
 
     if trading_paused(state):
-        lines.append("Yeni alimlar Telegram komutuyla duraklatilmis; TP/SL satislari devam eder.")
+        lines.append("Yeni alimlar Telegram komutuyla duraklatilmis; iz suren stoplar devam eder.")
 
     account = None
     account_error = None
@@ -276,21 +311,34 @@ def main():
         allocation_remaining = 0.0
         lines.append(f"Hesap okunamadi: {e}")
 
-    for symbol in SYMBOLS:
+    position_opened = False
+    for symbol in symbols:
         try:
             contract = client.get_contracts(symbol, "SPOT")
-            candles = client.get_candles(symbol, "SPOT", GRANULARITY, limit=250)
-            if len(candles) < 60:
-                raise RuntimeError(f"yetersiz mum verisi ({len(candles)})")
-            sig = analyze_spot(candles, trend_filter=TREND_FILTER)
-            price = sig["price"]
-            pos = state.get(symbol)
+            pos = positions.get(symbol)
 
             if pos:
+                ticker = client.get_ticker(symbol, "SPOT")
+                price = ticker["last"]
+                candles = client.get_candles(symbol, "SPOT", GRANULARITY, limit=1)
+                if not candles:
+                    raise RuntimeError("mum verisi yok")
+                current_candle = candles[-1]
+                opened_candle_ts = pos.get("opened_candle_ts")
+                if opened_candle_ts is None:
+                    pos["opened_candle_ts"] = current_candle["ts"]
+                    candle_high = price
+                elif opened_candle_ts == current_candle["ts"]:
+                    candle_high = price
+                else:
+                    candle_high = current_candle["high"]
+                stop_price = update_trailing_stop(
+                    pos, price, candle_high, TRAILING_STOP_PCT
+                )
                 qty = min(float(pos.get("qty", 0)), available_base(assets, symbol))
                 cost = float(pos.get("cost", 0))
                 pnl_pct = price / cost - 1 if cost > 0 else 0.0
-                if pnl_pct >= TP_PCT or pnl_pct <= -SL_PCT:
+                if price <= stop_price:
                     qty = floor_to_step(qty, contract["volume_place"])
                     min_qty = contract["min_trade_num"]
                     if contract.get("min_order_amount", 0) > 0:
@@ -298,14 +346,14 @@ def main():
                             min_qty,
                             contract["min_order_amount"] / price,
                         )
-                    label = "KAR" if pnl_pct > 0 else "STOP"
                     if qty < min_qty or qty <= 0:
                         lines.append(
-                            f" {symbol}: {label} sinyali ama satilacak miktar minimum "
+                            f" {symbol}: IZ SUREN STOP sinyali ama satilacak miktar minimum "
                             f"islem boyutunun altinda ({qty:g}) - elle kontrol et"
                         )
                     else:
                         client.place_spot_order(symbol, "sell", qty)
+                        order_activity = True
                         remaining_qty = max(
                             0.0,
                             floor_to_step(
@@ -322,62 +370,77 @@ def main():
                             allocation_remaining + qty * cost,
                         )
                         lines.append(
-                            f" {symbol}: SAT ({label} {pnl_pct * 100:+.2f}%) "
-                            f"{qty:g} @ {price:g}"
+                            f" {symbol}: SAT (IZ SUREN STOP {pnl_pct * 100:+.2f}%) "
+                            f"{qty:g} @ {price:g} | stop {stop_price:g}"
                         )
                 else:
                     lines.append(
                         f" {symbol}: TUT ({pnl_pct * 100:+.2f}%) @ {price:g} | "
-                        f"RSI {sig['rsi']:.1f} | maliyet {cost:g}"
-                    )
-            elif sig["buy"] and trading_paused(state):
-                lines.append(f" {symbol}: AL sinyali var ama alimlar duraklatilmis")
-            elif sig["buy"] and not telegram_poll_ok:
-                lines.append(
-                    f" {symbol}: AL sinyali var ama Telegram komut kanali "
-                    "dogrulanamadigi icin yeni emir gonderilmedi"
-                )
-            elif sig["buy"]:
-                min_amount = contract.get("min_order_amount", 0)
-                if min_amount > 0 and TRADE_AMOUNT < min_amount:
-                    lines.append(
-                        f" {symbol}: AL sinyali var ama TRADE_AMOUNT ({TRADE_AMOUNT:g}) "
-                        f"minimum emir tutarinin ({min_amount:g}) altinda"
-                    )
-                elif usdt_available < TRADE_AMOUNT:
-                    lines.append(
-                        f" {symbol}: AL sinyali var ama USDT yetersiz "
-                        f"({usdt_available:.2f} < {TRADE_AMOUNT:g})"
-                    )
-                elif allocation_remaining < TRADE_AMOUNT:
-                    lines.append(
-                        f" {symbol}: AL sinyali var ama acik pozisyon limiti "
-                        f"doldu (kalan limit {allocation_remaining:.2f} USDT, "
-                        f"gerekli {TRADE_AMOUNT:g} USDT)"
-                    )
-                else:
-                    client.place_spot_order(symbol, "buy", TRADE_AMOUNT)
-                    usdt_available -= TRADE_AMOUNT
-                    allocation_remaining -= TRADE_AMOUNT
-                    est_qty = floor_to_step(
-                        TRADE_AMOUNT / price,
-                        contract["volume_place"],
-                    )
-                    state[symbol] = {
-                        "qty": est_qty,
-                        "cost": price,
-                        "time": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M"),
-                    }
-                    lines.append(
-                        f" {symbol}: AL (market, {TRADE_AMOUNT:g} USDT) @ {price:g} | "
-                        f"RSI {sig['rsi']:.1f} asiri satim + Bollinger alt bandi"
+                        f"tepe {pos['highest_price']:g} | iz suren stop {stop_price:g}"
                     )
             else:
-                lines.append(
-                    f" {symbol}: BEKLE @ {price:g} | RSI {sig['rsi']:.1f}"
-                )
+                candles = client.get_candles(symbol, "SPOT", GRANULARITY, limit=250)
+                if not candles:
+                    raise RuntimeError("mum verisi yok")
+                sig = analyze_spot(candles)
+                price = sig["price"]
+                if sig["buy"] and trading_paused(state):
+                    lines.append(f" {symbol}: AL sinyali var ama alimlar duraklatilmis")
+                elif sig["buy"] and not telegram_poll_ok:
+                    lines.append(
+                        f" {symbol}: AL sinyali var ama Telegram komut kanali "
+                        "dogrulanamadigi icin yeni emir gonderilmedi"
+                    )
+                elif sig["buy"]:
+                    min_amount = contract.get("min_order_amount", 0)
+                    if min_amount > 0 and TRADE_AMOUNT < min_amount:
+                        lines.append(
+                            f" {symbol}: AL sinyali var ama TRADE_AMOUNT ({TRADE_AMOUNT:g}) "
+                            f"minimum emir tutarinin ({min_amount:g}) altinda"
+                        )
+                    elif usdt_available < TRADE_AMOUNT:
+                        lines.append(
+                            f" {symbol}: AL sinyali var ama USDT yetersiz "
+                            f"({usdt_available:.2f} < {TRADE_AMOUNT:g})"
+                        )
+                    elif allocation_remaining < TRADE_AMOUNT:
+                        lines.append(
+                            f" {symbol}: AL sinyali var ama acik pozisyon limiti "
+                            f"doldu (kalan limit {allocation_remaining:.2f} USDT, "
+                            f"gerekli {TRADE_AMOUNT:g} USDT)"
+                        )
+                    else:
+                        client.place_spot_order(symbol, "buy", TRADE_AMOUNT)
+                        order_activity = True
+                        usdt_available -= TRADE_AMOUNT
+                        allocation_remaining -= TRADE_AMOUNT
+                        est_qty = floor_to_step(
+                            TRADE_AMOUNT / price,
+                            contract["volume_place"],
+                        )
+                        state[symbol] = {
+                            "qty": est_qty,
+                            "cost": price,
+                            "highest_price": price,
+                            "stop_price": price * (1 - TRAILING_STOP_PCT),
+                            "opened_candle_ts": sig["ts"],
+                            "time": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M"),
+                        }
+                        lines.append(
+                            f" {symbol}: AL (market, {TRADE_AMOUNT:g} USDT) @ {price:g} | "
+                            "guncel 15m mum yesil"
+                        )
+                        position_opened = True
+                else:
+                    lines.append(
+                        f" {symbol}: BEKLE @ {price:g} | "
+                        f"15m acilis {sig['open']:g} | "
+                        f"{'yesil' if sig['buy'] else 'kirmizi'} mum"
+                    )
         except Exception as e:
             lines.append(f" {symbol}: HATA - {e}")
+        if position_opened:
+            break
 
     save_state(state)
     text = "\n".join(lines)
@@ -395,10 +458,13 @@ def main():
                 send_telegram(tg_token, tg_chat, reply)
             except Exception as e:
                 print(f"Telegram komut yaniti hatasi: {e}", file=sys.stderr)
-        try:
-            send_telegram(tg_token, tg_chat, text)
-        except Exception as e:
-            print(f"Telegram hatasi: {e}", file=sys.stderr)
+        if send_report or order_activity:
+            try:
+                send_telegram(tg_token, tg_chat, text)
+            except Exception as e:
+                print(f"Telegram hatasi: {e}", file=sys.stderr)
+
+    return bool(tracked_positions(state))
 
 
 if __name__ == "__main__":

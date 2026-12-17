@@ -1,11 +1,10 @@
 """
-BES Spot Bot backtest: gecmis 15m mumlar uzerinde dip-al stratejisini simule eder.
+BES Spot Bot backtest: yesil 15m girisi ve iz suren stopu simule eder.
 """
 
 import os
 
 from bitget_client import BitgetClient
-from strategy import bollinger, ema, rsi
 from spot_symbols import DEFAULT_SPOT_SYMBOLS_CSV
 
 
@@ -16,8 +15,7 @@ SYMBOLS = [
     if s.strip()
 ]
 LIMIT = int(os.getenv("BES_BT_CANDLES", "2000"))
-TP_PCT = float(os.getenv("BES_BT_TP_PCT", "0.02"))
-SL_PCT = float(os.getenv("BES_BT_SL_PCT", "0.05"))
+TRAILING_STOP_PCT = float(os.getenv("BES_BT_TRAILING_STOP_PCT", "0.01"))
 FEE = 0.001
 
 
@@ -58,7 +56,7 @@ def fetch_candles(symbol, limit):
     return out[-limit:]
 
 
-def run_backtest(candles, tp_pct, sl_pct, use_filter):
+def run_backtest(candles, trailing_stop_pct):
     closes = [c["close"] for c in candles]
     n = len(candles)
     equity = 1.0
@@ -67,41 +65,38 @@ def run_backtest(candles, tp_pct, sl_pct, use_filter):
     trades = []
     pos = None
 
-    for i in range(60, n):
+    for i in range(1, n):
         c = candles[i]
         if pos:
-            stop = pos["entry"] * (1 - sl_pct)
-            target = pos["entry"] * (1 + tp_pct)
             mark_equity = equity * c["close"] / pos["entry"]
             peak = max(peak, mark_equity)
             max_dd = max(max_dd, 1 - mark_equity / peak)
             exit_price = None
-            if c["low"] <= stop:
-                exit_price = stop
-            elif c["high"] >= target:
-                exit_price = target
+            if c["low"] <= pos["stop"]:
+                exit_price = min(c["open"], pos["stop"])
             if exit_price is not None:
                 net = (exit_price / pos["entry"] - 1) - 2 * FEE
                 equity *= 1 + net
                 trades.append(net)
                 pos = None
                 continue
+            pos["highest"] = max(pos["highest"], c["high"])
+            pos["stop"] = max(
+                pos["stop"], pos["highest"] * (1 - trailing_stop_pct)
+            )
 
-        if pos is None and i >= 200:
-            window = closes[i - 249:i + 1] if i >= 249 else closes[:i + 1]
-            r = rsi(window)
-            _, _, low = bollinger(window)
-            buy = r < 30 and c["close"] < low
-            if use_filter:
-                tw = closes[i - 249:i + 1] if i >= 249 else closes[:i + 1]
-                buy = buy and ema(tw, 50) > ema(tw, 200)
-            if buy:
-                pos = {"entry": c["close"]}
+        if pos is None and c["close"] > c["open"]:
+            entry = c["close"]
+            pos = {
+                "entry": entry,
+                "highest": entry,
+                "stop": entry * (1 - trailing_stop_pct),
+            }
 
         peak = max(peak, equity)
         max_dd = max(max_dd, 1 - equity / peak)
 
-    bh = closes[-1] / closes[200] - 1 if n > 200 else 0.0
+    bh = closes[-1] / closes[0] - 1 if n > 1 else 0.0
     return {
         "trades": trades,
         "equity": equity,
@@ -110,13 +105,13 @@ def run_backtest(candles, tp_pct, sl_pct, use_filter):
     }
 
 
-def summarize(symbol, result, use_filter):
+def summarize(symbol, result):
     trades = result["trades"]
     wins = [t for t in trades if t > 0]
     winrate = (len(wins) / len(trades) * 100) if trades else 0.0
     avg = sum(trades) / len(trades) if trades else 0.0
     print(
-        f"{symbol} | filtre={'ACIK' if use_filter else 'KAPALI'} | "
+        f"{symbol} | "
         f"islem: {len(trades)} | kazanma: {winrate:.0f}% | "
         f"islem basi ort: {avg * 100:+.2f}% | "
         f"toplam: {(result['equity'] - 1) * 100:+.2f}% | "
@@ -127,18 +122,17 @@ def summarize(symbol, result, use_filter):
 
 def main():
     print(
-        f"Backtest: son {LIMIT} adet 15m mum | TP +{TP_PCT * 100:.1f}% | "
-        f"SL -{SL_PCT * 100:.1f}% | ucret gidis-donus %{FEE * 200:.1f} | "
-        "stop-once (kotum senaryo)"
+        f"Backtest: son {LIMIT} adet 15m mum | "
+        f"iz suren stop %{TRAILING_STOP_PCT * 100:.1f} | "
+        f"ucret gidis-donus %{FEE * 200:.1f}"
     )
     for symbol in SYMBOLS:
         try:
             candles = fetch_candles(symbol, LIMIT)
             if len(candles) < 300:
                 raise RuntimeError(f"yetersiz veri ({len(candles)} mum)")
-            for use_filter in (False, True):
-                result = run_backtest(candles, TP_PCT, SL_PCT, use_filter)
-                summarize(symbol, result, use_filter)
+            result = run_backtest(candles, TRAILING_STOP_PCT)
+            summarize(symbol, result)
         except Exception as e:
             print(f"{symbol}: HATA - {e}")
 
