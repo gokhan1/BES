@@ -27,6 +27,7 @@ TP_PCT = float(os.getenv("BES_SPOT_TP_PCT", "0.02"))
 SL_PCT = float(os.getenv("BES_SPOT_SL_PCT", "0.05"))
 TREND_FILTER = os.getenv("BES_SPOT_TREND_FILTER", "0") == "1"
 GRANULARITY = "15m"
+MAX_OPEN_ALLOCATION_PCT = 0.15
 
 
 def load_state():
@@ -59,6 +60,30 @@ def available_base(assets, symbol):
     return 0.0
 
 
+def account_capital_usd(account):
+    assets_value = sum(
+        float(asset.get("usd_value", 0) or 0)
+        for asset in account.get("assets", [])
+    )
+    return max(
+        float(account.get("equity", 0) or 0),
+        float(account.get("effective_equity_usd", 0) or 0),
+        assets_value,
+    )
+
+
+def tracked_position_value(state):
+    return sum(
+        float(position.get("qty", 0) or 0) * float(position.get("cost", 0) or 0)
+        for position in state.values()
+    )
+
+
+def remaining_allocation_usd(account, state):
+    allocation_limit = account_capital_usd(account) * MAX_OPEN_ALLOCATION_PCT
+    return max(0.0, allocation_limit - tracked_position_value(state))
+
+
 def main():
     dry_run = os.getenv("BES_DRY_RUN", "1") == "1"
     tg_token = os.getenv("TELEGRAM_BOT_TOKEN")
@@ -81,10 +106,21 @@ def main():
         account = client.account_summary()
         usdt_available = account["available"]
         assets = account.get("assets") or []
+        capital = account_capital_usd(account)
+        allocation_limit = capital * MAX_OPEN_ALLOCATION_PCT
+        allocated = tracked_position_value(state)
+        allocation_remaining = remaining_allocation_usd(account, state)
+        lines.append(
+            f"Sermaye: {capital:.2f} USDT | Acik pozisyon limiti: "
+            f"{allocation_limit:.2f} USDT (%{MAX_OPEN_ALLOCATION_PCT * 100:.0f}) | "
+            f"Kullanilan: {allocated:.2f} USDT"
+        )
         lines.append(f"Kullanilabilir USDT: {usdt_available:.2f}")
     except Exception as e:
         usdt_available = 0.0
         assets = []
+        allocation_limit = 0.0
+        allocation_remaining = 0.0
         lines.append(f"Hesap okunamadi: {e}")
 
     for symbol in SYMBOLS:
@@ -128,6 +164,10 @@ def main():
                             state[symbol]["qty"] = remaining_qty
                         else:
                             state.pop(symbol, None)
+                        allocation_remaining = min(
+                            allocation_limit,
+                            allocation_remaining + qty * cost,
+                        )
                         lines.append(
                             f" {symbol}: SAT ({label} {pnl_pct * 100:+.2f}%) "
                             f"{qty:g} @ {price:g}"
@@ -149,9 +189,16 @@ def main():
                         f" {symbol}: AL sinyali var ama USDT yetersiz "
                         f"({usdt_available:.2f} < {TRADE_AMOUNT:g})"
                     )
+                elif allocation_remaining < TRADE_AMOUNT:
+                    lines.append(
+                        f" {symbol}: AL sinyali var ama %15 acik pozisyon limiti "
+                        f"doldu (kalan limit {allocation_remaining:.2f} USDT, "
+                        f"gerekli {TRADE_AMOUNT:g} USDT)"
+                    )
                 else:
                     client.place_spot_order(symbol, "buy", TRADE_AMOUNT)
                     usdt_available -= TRADE_AMOUNT
+                    allocation_remaining -= TRADE_AMOUNT
                     est_qty = floor_to_step(
                         TRADE_AMOUNT / price,
                         contract["volume_place"],
