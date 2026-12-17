@@ -129,8 +129,7 @@ def tracked_positions(state):
 
 
 def symbols_to_monitor(state, configured_symbols):
-    positions = tracked_positions(state)
-    return sorted(positions) if positions else list(configured_symbols)
+    return list(configured_symbols)
 
 
 def select_trade_amount(
@@ -146,11 +145,7 @@ def select_trade_amount(
     if capital_usd > LOW_CAPITAL_THRESHOLD_USD and symbol in {"BTCUSDT", "ETHUSDT"}:
         return None
 
-    target_amount = (
-        capital_usd * HIGH_CAPITAL_OPEN_ALLOCATION_PCT
-        if capital_usd > LOW_CAPITAL_THRESHOLD_USD
-        else MIN_TRADE_AMOUNT
-    )
+    target_amount = max(MIN_TRADE_AMOUNT, float(min_order_amount or 0))
     capacity = min(float(available_usdt), float(allocation_remaining))
     if (
         target_amount > capacity
@@ -314,7 +309,8 @@ def main(send_report=True):
     ]
     if positions:
         lines.append(
-            f"Acik pozisyon takibi: {', '.join(symbols)}; yeni coin taramasi beklemede."
+            f"Acik pozisyonlar takip ediliyor; uygun bakiye ve limit varsa diger "
+            f"paritelerde de yeni alis taraniyor."
         )
 
     if tg_token and tg_chat:
@@ -358,7 +354,6 @@ def main(send_report=True):
         allocation_remaining = 0.0
         lines.append(f"Hesap okunamadi: {e}")
 
-    position_opened = False
     for symbol in symbols:
         try:
             contract = client.get_contracts(symbol, "SPOT")
@@ -495,11 +490,11 @@ def main(send_report=True):
                             "opened_candle_ts": sig["ts"],
                             "time": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M"),
                         }
+                        positions[symbol] = state[symbol]
                         lines.append(
                             f" {symbol}: AL (market, {trade_amount:g} USDT) @ {price:g} | "
                             "guncel 15m mum yesil"
                         )
-                        position_opened = True
                 else:
                     lines.append(
                         f" {symbol}: BEKLE @ {price:g} | "
@@ -508,8 +503,6 @@ def main(send_report=True):
                     )
         except Exception as e:
             lines.append(f" {symbol}: HATA - {e}")
-        if position_opened:
-            break
 
     save_state(state)
     text = "\n".join(lines)
