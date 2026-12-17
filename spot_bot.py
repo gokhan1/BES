@@ -75,6 +75,15 @@ def available_base(assets, symbol):
     return 0.0
 
 
+def reconcile_position_quantity(position, available_balance, volume_place):
+    baseline = float(position.get("base_balance_baseline", 0) or 0)
+    remaining = max(0.0, float(available_balance) - baseline)
+    return floor_to_step(
+        min(float(position.get("qty", 0) or 0), remaining),
+        volume_place,
+    )
+
+
 def update_trailing_stop(position, price, candle_high, trailing_pct):
     entry = float(position["cost"])
     highest = max(
@@ -356,6 +365,27 @@ def main(send_report=True):
             pos = positions.get(symbol)
 
             if pos:
+                if account is None:
+                    lines.append(
+                        f" {symbol}: hesap bakiyesi okunamadigi icin pozisyon "
+                        "takibi degistirilmedi"
+                    )
+                    continue
+                available_qty = available_base(assets, symbol)
+                qty = reconcile_position_quantity(
+                    pos, available_qty, contract["volume_place"]
+                )
+                if qty <= 0:
+                    state.pop(symbol, None)
+                    positions.pop(symbol, None)
+                    lines.append(
+                        f" {symbol}: borsada takip edilen coin kalmamis; "
+                        "pozisyon kaydi temizlendi"
+                    )
+                    continue
+                if qty < float(pos.get("qty", 0)):
+                    pos["qty"] = qty
+
                 ticker = client.get_ticker(symbol, "SPOT")
                 price = ticker["last"]
                 candles = client.get_candles(symbol, "SPOT", GRANULARITY, limit=1)
@@ -373,7 +403,6 @@ def main(send_report=True):
                 stop_price = update_trailing_stop(
                     pos, price, candle_high, TRAILING_STOP_PCT
                 )
-                qty = min(float(pos.get("qty", 0)), available_base(assets, symbol))
                 cost = float(pos.get("cost", 0))
                 pnl_pct = price / cost - 1 if cost > 0 else 0.0
                 if price <= stop_price:
@@ -460,6 +489,7 @@ def main(send_report=True):
                         state[symbol] = {
                             "qty": est_qty,
                             "cost": price,
+                            "base_balance_baseline": available_base(assets, symbol),
                             "highest_price": price,
                             "stop_price": price * (1 - TRAILING_STOP_PCT),
                             "opened_candle_ts": sig["ts"],
