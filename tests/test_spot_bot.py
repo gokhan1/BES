@@ -46,18 +46,62 @@ class SpotBotRiskLimitTests(unittest.TestCase):
             ["BTCUSDT", "ETHUSDT"],
         )
 
-    def test_trade_sizing_uses_five_usdt_between_five_and_ten(self):
-        self.assertEqual(select_trade_amount(7, 7), 5)
+    def test_low_capital_uses_five_usdt_when_coin_quantity_is_at_least_point_zero_five(self):
+        self.assertEqual(
+            select_trade_amount(40, 10, 40, price=50, symbol="SOLUSDT"),
+            5,
+        )
 
-    def test_trade_sizing_uses_ten_usdt_when_available(self):
-        self.assertEqual(select_trade_amount(10, 10), 10)
+    def test_low_capital_skips_coin_below_point_zero_five_quantity(self):
+        self.assertIsNone(
+            select_trade_amount(40, 10, 40, price=101, symbol="BTCUSDT")
+        )
 
-    def test_trade_sizing_waits_below_five_usdt(self):
-        self.assertIsNone(select_trade_amount(4.99, 20))
+    def test_btc_and_eth_are_only_excluded_above_fifty_usdt(self):
+        self.assertEqual(
+            select_trade_amount(50, 5, 50, price=100, symbol="BTCUSDT"),
+            5,
+        )
+        self.assertIsNone(
+            select_trade_amount(50.01, 50.01, 12.5025, price=10, symbol="ETHUSDT")
+        )
 
-    def test_trade_sizing_obeys_remaining_allocation_and_exchange_minimum(self):
-        self.assertEqual(select_trade_amount(20, 8), 5)
-        self.assertIsNone(select_trade_amount(20, 8, min_order_amount=6))
+    def test_high_capital_uses_twenty_five_percent_and_skips_btc_eth(self):
+        self.assertEqual(
+            select_trade_amount(100, 100, 25, price=10, symbol="SOLUSDT"),
+            25,
+        )
+        self.assertIsNone(
+            select_trade_amount(100, 100, 25, price=50000, symbol="BTCUSDT")
+        )
+        self.assertIsNone(
+            select_trade_amount(100, 100, 25, price=2000, symbol="ETHUSDT")
+        )
+
+    def test_high_capital_still_requires_point_zero_five_coin_below_500(self):
+        self.assertIsNone(
+            select_trade_amount(200, 200, 50, price=1001, symbol="SOLUSDT")
+        )
+        self.assertEqual(
+            select_trade_amount(200, 200, 50, price=1000, symbol="SOLUSDT"),
+            50,
+        )
+
+    def test_500_capital_removes_coin_quantity_floor(self):
+        self.assertEqual(
+            select_trade_amount(500, 125, 125, price=5000, symbol="SOLUSDT"),
+            125,
+        )
+
+    def test_trade_sizing_obeys_available_funds_limits_and_exchange_minimum(self):
+        self.assertIsNone(
+            select_trade_amount(100, 20, 25, price=10, symbol="SOLUSDT")
+        )
+        self.assertIsNone(
+            select_trade_amount(
+                40, 10, 40, min_order_amount=6, price=50, symbol="SOLUSDT"
+            )
+        )
 
     def test_remaining_open_position_budget_is_full_capital_at_50_usd_or_less(self):
         account = {"equity": 100, "effective_equity_usd": 100, "assets": []}
