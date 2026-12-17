@@ -6,12 +6,13 @@ import os
 
 from bitget_client import BitgetClient
 from strategy import bollinger, ema, rsi
+from spot_symbols import DEFAULT_SPOT_SYMBOLS_CSV
 
 
 client = BitgetClient("", "", "", dry_run=False)
 SYMBOLS = [
     s.strip().upper()
-    for s in os.getenv("BES_BT_SYMBOLS", "BTCUSDT,ETHUSDT,SOLUSDT").split(",")
+    for s in os.getenv("BES_BT_SYMBOLS", DEFAULT_SPOT_SYMBOLS_CSV).split(",")
     if s.strip()
 ]
 LIMIT = int(os.getenv("BES_BT_CANDLES", "2000"))
