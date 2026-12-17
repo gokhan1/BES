@@ -4,6 +4,7 @@ from spot_bot import (
     account_capital_usd,
     open_position_limit_usd,
     remaining_allocation_usd,
+    symbols_to_monitor,
     tracked_position_value,
     update_trailing_stop,
 )
@@ -27,6 +28,22 @@ class SpotBotRiskLimitTests(unittest.TestCase):
 
     def test_empty_state_has_no_allocated_position_value(self):
         self.assertEqual(tracked_position_value({}), 0)
+
+    def test_only_open_symbols_are_monitored_while_a_position_exists(self):
+        state = {
+            "BTCUSDT": {"qty": 0.001, "cost": 50000},
+            "_bot_control": {"paused": False},
+        }
+        self.assertEqual(
+            symbols_to_monitor(state, ["BTCUSDT", "ETHUSDT"]),
+            ["BTCUSDT"],
+        )
+
+    def test_all_configured_symbols_are_scanned_when_flat(self):
+        self.assertEqual(
+            symbols_to_monitor({}, ["BTCUSDT", "ETHUSDT"]),
+            ["BTCUSDT", "ETHUSDT"],
+        )
 
     def test_remaining_open_position_budget_is_full_capital_at_50_usd_or_less(self):
         account = {"equity": 100, "effective_equity_usd": 100, "assets": []}

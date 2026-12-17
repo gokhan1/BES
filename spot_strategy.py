@@ -6,6 +6,7 @@ def analyze_spot(candles):
     opening = float(candle["open"])
     price = float(candle["close"])
     return {
+        "ts": int(candle["ts"]) if "ts" in candle else None,
         "price": price,
         "open": opening,
         "high": float(candle.get("high", price)),

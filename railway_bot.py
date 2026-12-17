@@ -6,30 +6,47 @@ from datetime import datetime, timezone
 from spot_bot import main
 
 
-DEFAULT_INTERVAL_SECONDS = 15 * 60
+DEFAULT_SCAN_INTERVAL_SECONDS = 15 * 60
+DEFAULT_POSITION_CHECK_INTERVAL_SECONDS = 60
+REPORT_INTERVAL_SECONDS = 15 * 60
 
 
-def interval_seconds():
+def interval_seconds(has_open_positions=False):
+    env_name = (
+        "BES_POSITION_CHECK_INTERVAL_SECONDS"
+        if has_open_positions
+        else "BES_RUN_INTERVAL_SECONDS"
+    )
+    default = (
+        DEFAULT_POSITION_CHECK_INTERVAL_SECONDS
+        if has_open_positions
+        else DEFAULT_SCAN_INTERVAL_SECONDS
+    )
     try:
-        return max(60, int(os.getenv("BES_RUN_INTERVAL_SECONDS", DEFAULT_INTERVAL_SECONDS)))
+        return max(60, int(os.getenv(env_name, default)))
     except ValueError:
-        return DEFAULT_INTERVAL_SECONDS
+        return default
 
 
 def run_forever():
-    interval = interval_seconds()
     print(
         f"Railway BES Spot service baslatildi: "
         f"{datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M UTC')} "
-        f"| interval {interval}s",
+        f"| tarama {interval_seconds()}s "
+        f"| pozisyon takibi {interval_seconds(True)}s",
         flush=True,
     )
+    last_report_at = 0.0
     while True:
+        send_report = time.monotonic() - last_report_at >= REPORT_INTERVAL_SECONDS
         try:
-            main()
+            has_open_positions = main(send_report=send_report)
+            if send_report:
+                last_report_at = time.monotonic()
         except Exception:
             traceback.print_exc()
-        time.sleep(interval)
+            has_open_positions = True
+        time.sleep(interval_seconds(has_open_positions))
 
 
 if __name__ == "__main__":
