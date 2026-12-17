@@ -11,7 +11,7 @@ import sys
 from datetime import datetime, timezone
 
 from bitget_client import BitgetClient
-from report import send_telegram
+from report import get_telegram_updates, send_telegram
 from spot_strategy import analyze_spot
 from spot_symbols import DEFAULT_SPOT_SYMBOLS_CSV
 
@@ -28,6 +28,17 @@ SL_PCT = float(os.getenv("BES_SPOT_SL_PCT", "0.05"))
 TREND_FILTER = os.getenv("BES_SPOT_TREND_FILTER", "0") == "1"
 GRANULARITY = "15m"
 MAX_OPEN_ALLOCATION_PCT = 0.15
+BOT_CONTROL_KEY = "_bot_control"
+TELEGRAM_UPDATE_ID_KEY = "_telegram_update_id"
+COMMAND_HELP = (
+    "BES Spot komutlari:\n"
+    "/status - bot modu ve limit durumu\n"
+    "/balance - UTA ozsermaye ve kullanilabilir USDT\n"
+    "/positions - botun takip ettigi spot pozisyonlar\n"
+    "/pause - yeni alimlari durdur (TP/SL satislari devam eder)\n"
+    "/resume - yeni alimlari yeniden etkinlestir\n"
+    "Komutlar GitHub Actions'in sonraki calismasinda islenir."
+)
 
 
 def load_state():
@@ -76,12 +87,109 @@ def tracked_position_value(state):
     return sum(
         float(position.get("qty", 0) or 0) * float(position.get("cost", 0) or 0)
         for position in state.values()
+        if isinstance(position, dict) and "qty" in position and "cost" in position
     )
 
 
 def remaining_allocation_usd(account, state):
     allocation_limit = account_capital_usd(account) * MAX_OPEN_ALLOCATION_PCT
     return max(0.0, allocation_limit - tracked_position_value(state))
+
+
+def trading_paused(state):
+    return bool(state.get(BOT_CONTROL_KEY, {}).get("paused", False))
+
+
+def poll_telegram_commands(token, chat_id, state):
+    previous_update_id = int(state.get(TELEGRAM_UPDATE_ID_KEY, -1))
+    offset = previous_update_id + 1 if previous_update_id >= 0 else None
+    updates = get_telegram_updates(token, offset=offset)
+    commands = []
+
+    for update in updates:
+        update_id = int(update["update_id"])
+        state[TELEGRAM_UPDATE_ID_KEY] = max(
+            update_id,
+            int(state.get(TELEGRAM_UPDATE_ID_KEY, -1)),
+        )
+        message = update.get("message") or {}
+        chat = message.get("chat") or {}
+        sender = message.get("from") or {}
+        if (
+            str(chat.get("id")) != str(chat_id)
+            or str(sender.get("id")) != str(chat_id)
+            or chat.get("type") != "private"
+        ):
+            continue
+
+        text = str(message.get("text") or "").strip()
+        if not text.startswith("/"):
+            continue
+        command = text.split(maxsplit=1)[0].split("@", 1)[0].lower()
+        if command == "/pause":
+            state.setdefault(BOT_CONTROL_KEY, {})["paused"] = True
+        elif command == "/resume":
+            state.setdefault(BOT_CONTROL_KEY, {})["paused"] = False
+        commands.append(command)
+
+    return commands
+
+
+def build_command_reply(command, state, dry_run, account=None, account_error=None):
+    if command == "/help":
+        return COMMAND_HELP
+    if command == "/pause":
+        return "Yeni spot alimlari duraklatildi. Acik pozisyonlarin TP/SL satislari devam edecek."
+    if command == "/resume":
+        return "Yeni spot alimlari yeniden etkin. Emirler yalnizca sinyal ve risk limitleri uygunsa verilir."
+    if command == "/status":
+        mode = "DRY-RUN" if dry_run else "CANLI"
+        paused = "duraklatildi" if trading_paused(state) else "aktif"
+        lines = [
+            f"Spot bot: {mode}",
+            f"Yeni alimlar: {paused}",
+            f"Taranan parite: {len(SYMBOLS)}",
+        ]
+        if account:
+            capital = account_capital_usd(account)
+            limit = capital * MAX_OPEN_ALLOCATION_PCT
+            allocated = tracked_position_value(state)
+            lines.append(
+                f"Acik pozisyon limiti: {limit:.2f} USDT "
+                f"(%{MAX_OPEN_ALLOCATION_PCT * 100:.0f}); kullanilan: {allocated:.2f} USDT"
+            )
+            lines.append(f"Kullanilabilir USDT: {account['available']:.2f}")
+        elif account_error:
+            lines.append(f"Hesap okunamadi: {account_error}")
+        return "\n".join(lines)
+    if command == "/balance":
+        if not account:
+            return f"Bakiye okunamadi: {account_error or 'hesap bilgisi yok'}"
+        return (
+            f"UTA ozsermaye: {account['equity']:.2f} USDT\n"
+            f"Toplam sermaye: {account_capital_usd(account):.2f} USD\n"
+            f"Kullanilabilir USDT: {account['available']:.2f}"
+        )
+    if command == "/positions":
+        positions = [
+            (symbol, position)
+            for symbol, position in state.items()
+            if isinstance(position, dict)
+            and "qty" in position
+            and "cost" in position
+        ]
+        if not positions:
+            return "Bot tarafindan takip edilen acik spot pozisyon yok."
+        lines = ["Botun takip ettigi spot pozisyonlar:"]
+        for symbol, position in sorted(positions):
+            qty = float(position["qty"])
+            cost = float(position["cost"])
+            lines.append(
+                f"{symbol}: miktar {qty:.10g} | giris {cost:g} | "
+                f"maliyet yaklasik {qty * cost:.2f} USDT"
+            )
+        return "\n".join(lines)
+    return "Komut taninmadi.\n\n" + COMMAND_HELP
 
 
 def main():
@@ -95,6 +203,8 @@ def main():
         dry_run=dry_run,
     )
     state = load_state()
+    telegram_poll_ok = False
+    pending_commands = []
     lines = [
         f"BES SPOT RAPORU - {datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M UTC')}",
         f"Mod: {'DRY-RUN (simulasyon)' if dry_run else 'CANLI'} | "
@@ -102,6 +212,20 @@ def main():
         f"Trend filtresi: {'acik' if TREND_FILTER else 'kapali'}",
     ]
 
+    if tg_token and tg_chat:
+        try:
+            pending_commands = poll_telegram_commands(tg_token, tg_chat, state)
+            telegram_poll_ok = True
+        except Exception as e:
+            lines.append(f"Telegram komutlari okunamadi: {e}")
+    else:
+        lines.append("Telegram komut kanali ayarlanmamis; yeni alimlar guvenlik icin kapali.")
+
+    if trading_paused(state):
+        lines.append("Yeni alimlar Telegram komutuyla duraklatilmis; TP/SL satislari devam eder.")
+
+    account = None
+    account_error = None
     try:
         account = client.account_summary()
         usdt_available = account["available"]
@@ -119,6 +243,7 @@ def main():
     except Exception as e:
         usdt_available = 0.0
         assets = []
+        account_error = str(e)
         allocation_limit = 0.0
         allocation_remaining = 0.0
         lines.append(f"Hesap okunamadi: {e}")
@@ -177,6 +302,13 @@ def main():
                         f" {symbol}: TUT ({pnl_pct * 100:+.2f}%) @ {price:g} | "
                         f"RSI {sig['rsi']:.1f} | maliyet {cost:g}"
                     )
+            elif sig["buy"] and trading_paused(state):
+                lines.append(f" {symbol}: AL sinyali var ama alimlar duraklatilmis")
+            elif sig["buy"] and not telegram_poll_ok:
+                lines.append(
+                    f" {symbol}: AL sinyali var ama Telegram komut kanali "
+                    "dogrulanamadigi icin yeni emir gonderilmedi"
+                )
             elif sig["buy"]:
                 min_amount = contract.get("min_order_amount", 0)
                 if min_amount > 0 and TRADE_AMOUNT < min_amount:
@@ -223,6 +355,18 @@ def main():
     text = "\n".join(lines)
     print(text)
     if tg_token and tg_chat:
+        for command in pending_commands:
+            try:
+                reply = build_command_reply(
+                    command,
+                    state,
+                    dry_run,
+                    account=account,
+                    account_error=account_error,
+                )
+                send_telegram(tg_token, tg_chat, reply)
+            except Exception as e:
+                print(f"Telegram komut yaniti hatasi: {e}", file=sys.stderr)
         try:
             send_telegram(tg_token, tg_chat, text)
         except Exception as e:

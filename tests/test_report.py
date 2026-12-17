@@ -1,6 +1,18 @@
 import unittest
+from unittest.mock import patch
 
-from report import build_report, parse_spot_avg_costs
+from report import build_report, get_telegram_updates, parse_spot_avg_costs, send_telegram
+
+
+class FakeTelegramResponse:
+    def __init__(self, data):
+        self.data = data
+
+    def raise_for_status(self):
+        return None
+
+    def json(self):
+        return self.data
 
 
 class ReportTests(unittest.TestCase):
@@ -76,6 +88,24 @@ class ReportTests(unittest.TestCase):
             parse_spot_avg_costs("not-json")
         with self.assertRaisesRegex(ValueError, "nesne"):
             parse_spot_avg_costs("[1, 2]")
+
+    @patch("report.requests.get")
+    def test_get_telegram_updates_uses_offset_and_message_filter(self, get):
+        get.return_value = FakeTelegramResponse({"ok": True, "result": []})
+        self.assertEqual(get_telegram_updates("token", offset=42), [])
+        args, kwargs = get.call_args
+        self.assertTrue(args[0].endswith("/getUpdates"))
+        self.assertEqual(kwargs["params"]["offset"], 42)
+        self.assertEqual(kwargs["params"]["allowed_updates"], '["message"]')
+
+    @patch("report.requests.post")
+    def test_send_telegram_splits_long_reports(self, post):
+        post.return_value = FakeTelegramResponse({"ok": True})
+        send_telegram("token", "chat", "x" * 4100)
+        self.assertEqual(post.call_count, 2)
+        chunks = [call.kwargs["data"]["text"] for call in post.call_args_list]
+        self.assertEqual([len(chunk) for chunk in chunks], [4000, 100])
+        self.assertEqual("".join(chunks), "x" * 4100)
 
 
 if __name__ == "__main__":

@@ -3,6 +3,22 @@ import json
 
 import requests
 
+TELEGRAM_MAX_MESSAGE_LENGTH = 4000
+
+
+def _telegram_message_chunks(text):
+    remaining = text
+    chunks = []
+    while len(remaining) > TELEGRAM_MAX_MESSAGE_LENGTH:
+        split_at = remaining.rfind("\n", 0, TELEGRAM_MAX_MESSAGE_LENGTH)
+        if split_at <= 0:
+            split_at = TELEGRAM_MAX_MESSAGE_LENGTH
+        chunks.append(remaining[:split_at])
+        remaining = remaining[split_at:].lstrip("\n")
+    if remaining or not chunks:
+        chunks.append(remaining)
+    return chunks
+
 
 def parse_spot_avg_costs(raw):
     """Parse optional JSON mapping of coin symbols to average USD cost per coin."""
@@ -117,8 +133,39 @@ def build_report(report):
 
 def send_telegram(token, chat_id, text):
     url = f"https://api.telegram.org/bot{token}/sendMessage"
-    response = requests.post(url, data={"chat_id": chat_id, "text": text}, timeout=15)
+    for chunk in _telegram_message_chunks(text):
+        response = requests.post(
+            url,
+            data={"chat_id": chat_id, "text": chunk},
+            timeout=15,
+        )
+        response.raise_for_status()
+        result = response.json()
+        if not result.get("ok"):
+            raise RuntimeError(
+                f"Telegram API hatasi: {result.get('description', 'bilinmeyen hata')}"
+            )
+
+
+def get_telegram_updates(token, offset=None):
+    params = {
+        "timeout": 0,
+        "allowed_updates": json.dumps(["message"]),
+    }
+    if offset is not None:
+        params["offset"] = offset
+    response = requests.get(
+        f"https://api.telegram.org/bot{token}/getUpdates",
+        params=params,
+        timeout=15,
+    )
     response.raise_for_status()
     result = response.json()
     if not result.get("ok"):
-        raise RuntimeError(f"Telegram API hatasi: {result.get('description', 'bilinmeyen hata')}")
+        raise RuntimeError(
+            f"Telegram API hatasi: {result.get('description', 'bilinmeyen hata')}"
+        )
+    updates = result.get("result")
+    if not isinstance(updates, list):
+        raise RuntimeError("Telegram API getUpdates yaniti bir liste degil.")
+    return updates

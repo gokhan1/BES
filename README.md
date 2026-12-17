@@ -1,6 +1,6 @@
 # BES Bot
 
-Bitget Unified Trading Account (UTA) V3 üzerinde BTC, ETH ve SOL USDT vadeli işlemleri için Long/Short stratejisi. GitHub Actions her 15 dakikada bir çalışır ve Telegram’a durum raporu gönderebilir.
+Bitget Unified Trading Account (UTA) V3 üzerinde vadeli işlem stratejisi ve 50 USDT paritesini tarayan spot botu. GitHub Actions botları her 15 dakikada bir çalıştırabilir ve Telegram’a rapor gönderebilir.
 
 ## Strateji
 - 15 dakikalık mumlar; EMA 20/50/200, MACD, RSI, Bollinger konumu ve hacim teyidinden birleşik skor üretir. Skor eşiği 0.55’tir.
@@ -9,10 +9,15 @@ Bitget Unified Trading Account (UTA) V3 üzerinde BTC, ETH ve SOL USDT vadeli i�
 
 ## Bitget API kurulumu
 1. Hesabın UTA modunda olduğundan emin ol ve UTA için API Key oluştur. GitHub workflow V3 uç noktalarını kullanır.
-2. API Key izinlerinde `Unified account management` için read/write, `Unified account trade` için read/write izinlerini aç. Bunlar hesap/ayar okuma, kaldıraç ayarı ve futures emirleri içindir. Withdraw izni verme.
+2. API Key izinlerinde `Unified account management` için read/write, `Unified account trade` için read/write ve spot emirleri için gerekli `Spot trade` read/write izinlerini aç. Withdraw izni verme.
 3. GitHub deposunda **Settings → Secrets and variables → Actions** bölümüne aynı API kaydından alınan `BITGET_API_KEY`, `BITGET_SECRET`, `BITGET_PASSPHRASE` değerlerini ekle. API Key, Bitget isteğindeki `ACCESS-KEY` başlığına gönderilir; ayrı bir “Access Key” alanı yoktur.
 4. Telegram raporu için `TELEGRAM_BOT_TOKEN` ve `TELEGRAM_CHAT_ID` secret’larını ekle.
-5. Actions sekmesinde **BES Bot** workflow’unu etkin tut. Workflow `BES_DRY_RUN=1` ile yapılandırılmıştır.
+5. Actions sekmesinde **BES Bot** ve **BES Spot Bot** workflow’larını etkin tut. Futures workflow’u `BES_DRY_RUN=1`, Spot workflow’u canlı emirler için `BES_DRY_RUN=0` ile yapılandırılmıştır.
+
+## Telegram spot komutları
+`TELEGRAM_BOT_TOKEN` ve `TELEGRAM_CHAT_ID` tanımlı olmalıdır. Spot botu yalnızca bu kimlikle eşleşen özel sohbetten gelen `/help`, `/status`, `/balance`, `/positions`, `/pause` ve `/resume` komutlarını kabul eder. Komutlar Telegram `getUpdates` ile alındığından botta webhook tanımlı olmamalıdır. GitHub Actions 15 dakikada bir çalıştığı için komutlar anında değil, sonraki çalıştırmada işlenir.
+
+`/pause` yeni spot alımlarını durdurur; takip edilen pozisyonların TP/SL satışları devam eder. `/resume` yeni alımları yeniden açar; sinyal ve risk kontrollerini atlamaz. `/positions` botun state dosyasında takip ettiği spot pozisyonları gösterir.
 
 ## Telegram hesap/PnL raporu
 Rapor, coin bazında açık futures miktarı, yönü, giriş/mark fiyatı ve anlık PnL'yi; açık futures PnL toplamını; UTC gününün kapanmış futures pozisyon net PnL'sini (ücret ve funding dahil); ayrıca UTA asset listesindeki coin miktarı ve yaklaşık güncel USD değerini gösterir. Bitget'in asset endpoint'i UTA varlıklarını listeler ve `usdValue` USD cinsindendir.
@@ -20,9 +25,9 @@ Rapor, coin bazında açık futures miktarı, yönü, giriş/mark fiyatı ve anl
 Spot PnL için GitHub Actions secret'ı olarak `BES_SPOT_AVG_COSTS` ekleyebilirsin. Değeri coin başına ortalama alış fiyatını USD olarak içeren JSON nesnesidir; örneğin `{"BTC":52000,"ETH":2800}`. Bu değerleri repoya ekleme. Maliyet girilmeyen coinlerin miktarı ve güncel USD değeri raporlanır, PnL'si hesaplanmaz. Ortalama maliyet, mevcut bakiyeye karşılık gelen alış maliyetini yansıtmalıdır.
 
 ## Dry-run ve canlı emirler
-`BES_DRY_RUN=1` iken bot public market verisini ve yetkili read-only hesap verisini okur; tüm `POST`/yazma istekleri API istemcisi tarafından engellenir. Kaldıraç değiştirmez ve emir göndermez. Canlı moda geçirmek için workflow’daki değeri `0` yapmak gerekir. Bu değişiklik gerçek emir ve kaldıraç ayarlarına izin verir; önce dry-run raporlarını kontrol et.
+Futures workflow’u `BES_DRY_RUN=1` ile çalışır. Spot workflow’u canlı moda ayarlıdır: her alım 5 USDT’dir ve botun takip ettiği açık spot pozisyon maliyetinin toplamı hesap sermayesinin %15’iyle sınırlıdır. Spot bot yeni alımları yalnızca Telegram komut kanalı doğrulandığında, yeterli USDT ve strateji sinyali olduğunda gönderir; satışlar TP/SL kurallarına göre yapılır.
 
 Bitget API Key’de IP kısıtlaması açıksa GitHub-hosted runner IP’leri değişebildiğinden erişim başarısız olabilir. Sabit çıkış IP’si olan bir runner kullan veya Bitget’in IP whitelist gerekliliklerini kendi güvenlik politikanla uyumlu şekilde ayarla.
 
 ## Risk uyarısı
-Vadeli işlemler ve kaldıraç yüksek kayıp riski taşır. Bu bot yatırım tavsiyesi değildir.
+Vadeli işlemler ve spot alım-satım kayıp riski taşır. Bu bot yatırım tavsiyesi değildir.
