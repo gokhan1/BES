@@ -116,7 +116,17 @@ def main():
                         )
                     else:
                         client.place_spot_order(symbol, "sell", qty)
-                        state.pop(symbol, None)
+                        remaining_qty = max(
+                            0.0,
+                            floor_to_step(
+                                float(pos.get("qty", 0)) - qty,
+                                contract["volume_place"],
+                            ),
+                        )
+                        if remaining_qty > 0:
+                            state[symbol]["qty"] = remaining_qty
+                        else:
+                            state.pop(symbol, None)
                         lines.append(
                             f" {symbol}: SAT ({label} {pnl_pct * 100:+.2f}%) "
                             f"{qty:g} @ {price:g}"

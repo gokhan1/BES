@@ -71,6 +71,9 @@ def run_backtest(candles, tp_pct, sl_pct, use_filter):
         if pos:
             stop = pos["entry"] * (1 - sl_pct)
             target = pos["entry"] * (1 + tp_pct)
+            mark_equity = equity * c["close"] / pos["entry"]
+            peak = max(peak, mark_equity)
+            max_dd = max(max_dd, 1 - mark_equity / peak)
             exit_price = None
             if c["low"] <= stop:
                 exit_price = stop
@@ -84,7 +87,7 @@ def run_backtest(candles, tp_pct, sl_pct, use_filter):
                 continue
 
         if pos is None and i >= 200:
-            window = closes[i - 200:i + 1]
+            window = closes[i - 249:i + 1] if i >= 249 else closes[:i + 1]
             r = rsi(window)
             _, _, low = bollinger(window)
             buy = r < 30 and c["close"] < low
