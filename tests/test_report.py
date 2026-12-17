@@ -1,7 +1,13 @@
 import unittest
 from unittest.mock import patch
 
-from report import build_report, get_telegram_updates, parse_spot_avg_costs, send_telegram
+from report import (
+    build_report,
+    get_telegram_updates,
+    parse_spot_avg_costs,
+    send_telegram,
+    set_telegram_commands,
+)
 
 
 class FakeTelegramResponse:
@@ -106,6 +112,18 @@ class ReportTests(unittest.TestCase):
         chunks = [call.kwargs["data"]["text"] for call in post.call_args_list]
         self.assertEqual([len(chunk) for chunk in chunks], [4000, 100])
         self.assertEqual("".join(chunks), "x" * 4100)
+
+    @patch("report.requests.post")
+    def test_set_telegram_commands_registers_private_chat_menu(self, post):
+        post.return_value = FakeTelegramResponse({"ok": True})
+        set_telegram_commands("token")
+        args, kwargs = post.call_args
+        self.assertTrue(args[0].endswith("/setMyCommands"))
+        self.assertEqual(kwargs["json"]["scope"]["type"], "all_private_chats")
+        self.assertEqual(
+            [item["command"] for item in kwargs["json"]["commands"]],
+            ["help", "status", "balance", "positions", "pause", "resume"],
+        )
 
 
 if __name__ == "__main__":

@@ -3,6 +3,7 @@ from unittest.mock import patch
 
 from spot_bot import (
     build_command_reply,
+    normalize_chat_id,
     poll_telegram_commands,
     tracked_position_value,
     trading_paused,
@@ -10,6 +11,9 @@ from spot_bot import (
 
 
 class SpotTelegramCommandTests(unittest.TestCase):
+    def test_chat_id_normalizes_whitespace(self):
+        self.assertEqual(normalize_chat_id(" 12345 "), "12345")
+
     @patch("spot_bot.get_telegram_updates")
     def test_commands_require_configured_private_chat_and_advance_offset(self, get_updates):
         get_updates.return_value = [
