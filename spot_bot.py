@@ -11,7 +11,7 @@ import sys
 from datetime import datetime, timezone
 
 from bitget_client import BitgetClient
-from report import get_telegram_updates, send_telegram
+from report import get_telegram_updates, send_telegram, set_telegram_commands
 from spot_strategy import analyze_spot
 from spot_symbols import DEFAULT_SPOT_SYMBOLS_CSV
 
@@ -100,11 +100,19 @@ def trading_paused(state):
     return bool(state.get(BOT_CONTROL_KEY, {}).get("paused", False))
 
 
+def normalize_chat_id(value):
+    return str(value or "").strip()
+
+
 def poll_telegram_commands(token, chat_id, state):
-    previous_update_id = int(state.get(TELEGRAM_UPDATE_ID_KEY, -1))
+    try:
+        previous_update_id = int(state.get(TELEGRAM_UPDATE_ID_KEY, -1))
+    except (TypeError, ValueError):
+        previous_update_id = -1
     offset = previous_update_id + 1 if previous_update_id >= 0 else None
     updates = get_telegram_updates(token, offset=offset)
     commands = []
+    configured_chat_id = normalize_chat_id(chat_id)
 
     for update in updates:
         update_id = int(update["update_id"])
@@ -114,10 +122,8 @@ def poll_telegram_commands(token, chat_id, state):
         )
         message = update.get("message") or {}
         chat = message.get("chat") or {}
-        sender = message.get("from") or {}
         if (
-            str(chat.get("id")) != str(chat_id)
-            or str(sender.get("id")) != str(chat_id)
+            normalize_chat_id(chat.get("id")) != configured_chat_id
             or chat.get("type") != "private"
         ):
             continue
@@ -213,6 +219,10 @@ def main():
     ]
 
     if tg_token and tg_chat:
+        try:
+            set_telegram_commands(tg_token)
+        except Exception as e:
+            lines.append(f"Telegram komut menusu ayarlanamadi: {e}")
         try:
             pending_commands = poll_telegram_commands(tg_token, tg_chat, state)
             telegram_poll_ok = True

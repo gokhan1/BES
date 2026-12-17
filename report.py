@@ -169,3 +169,25 @@ def get_telegram_updates(token, offset=None):
     if not isinstance(updates, list):
         raise RuntimeError("Telegram API getUpdates yaniti bir liste degil.")
     return updates
+
+
+def set_telegram_commands(token):
+    commands = [
+        {"command": "help", "description": "Komutlari listeler"},
+        {"command": "status", "description": "Bot durumunu gosterir"},
+        {"command": "balance", "description": "Bakiye bilgisini gosterir"},
+        {"command": "positions", "description": "Spot pozisyonlarini gosterir"},
+        {"command": "pause", "description": "Yeni alımları durdurur"},
+        {"command": "resume", "description": "Yeni alımları yeniden baslatir"},
+    ]
+    response = requests.post(
+        f"https://api.telegram.org/bot{token}/setMyCommands",
+        json={"commands": commands, "scope": {"type": "all_private_chats"}},
+        timeout=15,
+    )
+    response.raise_for_status()
+    result = response.json()
+    if not result.get("ok"):
+        raise RuntimeError(
+            f"Telegram API hatasi: {result.get('description', 'bilinmeyen hata')}"
+        )
