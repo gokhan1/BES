@@ -77,6 +77,11 @@ class ReportTests(unittest.TestCase):
         self.assertIn("Açık futures PnL toplamı: +0.00 USDT", text)
         self.assertIn("Açık futures pozisyonu yok.", text)
 
+    def test_report_marks_dry_run_as_non_executing(self):
+        report = self.base_report()
+        report["dry_run"] = True
+        self.assertIn("Futures emir modu: DRY-RUN (emir gönderilmedi)", build_report(report))
+
     def test_position_snapshot_failure_does_not_claim_zero_open_pnl(self):
         report = self.base_report()
         report["positions_error"] = "API timeout"

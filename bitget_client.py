@@ -307,6 +307,92 @@ class BitgetClient:
             "leverage": str(leverage),
         }, auth=True)
 
+    def get_trailing_orders(self, symbol, category):
+        data = self._request("GET", "/api/v3/trade/unfilled-strategy-orders", {
+            "category": category,
+            "type": "trailing_stop",
+        }, auth=True)
+        if isinstance(data, dict):
+            orders = data.get("list") or []
+        else:
+            orders = data
+        if not isinstance(orders, list):
+            raise RuntimeError("Bitget V3 trailing orders returned no order array.")
+        return [
+            order for order in orders
+            if (
+                isinstance(order, dict)
+                and order.get("type") == "trailing_stop"
+                and order.get("symbol") == symbol
+            )
+        ]
+
+    def place_trailing_stop(
+        self, symbol, category, side, size, activation_price, trailing_ratio
+    ):
+        """Place a UTA V3 native trailing stop; ratio is a decimal (0.01 = 1%)."""
+        if side not in {"buy", "sell"}:
+            raise ValueError("side must be 'buy' or 'sell'")
+        if float(size) <= 0 or float(activation_price) <= 0:
+            raise ValueError("size and activation_price must be greater than 0")
+        if not 0 < float(trailing_ratio) < 1:
+            raise ValueError("trailing_ratio must be between 0 and 1")
+
+        body = {
+            "category": category,
+            "symbol": symbol,
+            "type": "trailing_stop",
+            "side": side,
+            "qty": str(size),
+            "marginMode": "crossed",
+            "trailingStopParams": [{
+                "activationPrice": str(activation_price),
+                "activationType": "market",
+                "trailType": "ratio",
+                "trailVariance": str(trailing_ratio),
+                "preOrderType": "market",
+            }],
+        }
+        settings = self.get_account_settings()
+        symbol_configs = settings.get("symbolConfigList") or []
+        symbol_config = next(
+            (
+                config for config in symbol_configs
+                if config.get("symbol") == symbol
+                and str(config.get("category") or category).upper() == category.upper()
+            ),
+            None,
+        )
+        if symbol_config:
+            margin_mode = symbol_config.get("marginMode")
+            if margin_mode in {"crossed", "isolated"}:
+                body["marginMode"] = margin_mode
+
+        hold_mode = self.get_hold_mode()
+        if hold_mode == "hedge_mode":
+            body["posSide"] = "long" if side == "sell" else "short"
+        else:
+            body["reduceOnly"] = "yes"
+
+        result = self._request(
+            "POST", "/api/v3/trade/place-strategy-order", body=body, auth=True
+        )
+        if self.dry_run:
+            return result
+        if not isinstance(result, dict) or not result.get("orderId"):
+            raise RuntimeError("Bitget V3 trailing stop response is missing orderId.")
+        return result
+
+    def cancel_strategy_order(self, order_id):
+        if not order_id:
+            raise ValueError("order_id is required")
+        return self._request(
+            "POST",
+            "/api/v3/trade/cancel-strategy-order",
+            body={"orderId": str(order_id)},
+            auth=True,
+        )
+
     def place_order(self, symbol, category, side, trade_side, size, sl=None, tp=None):
         """Submit a UTA V3 futures market order, or print it in dry-run."""
         if trade_side not in {"open", "close"}:

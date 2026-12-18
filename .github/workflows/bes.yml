@@ -1,7 +1,7 @@
 name: BES Bot
 on:
   schedule:
-    - cron: "*/15 * * * *" # her 15 dakikada bir
+    - cron: "*/5 * * * *" # her 5 dakikada bir
   workflow_dispatch: # manuel calistirma
 concurrency:
   group: bes-bot
