@@ -204,6 +204,82 @@ class BitgetClientV3Tests(unittest.TestCase):
         })
         self.assertEqual(call["headers"]["ACCESS-KEY"], "api-key")
 
+    def test_uta_trailing_stop_uses_native_ratio_strategy_order(self):
+        client = self.client([api_response({"orderId": "trail-1"})])
+        client.hold_mode = "hedge_mode"
+        client._account_settings = {
+            "symbolConfigList": [{
+                "category": "USDT-FUTURES",
+                "symbol": "BTCUSDT",
+                "marginMode": "isolated",
+            }]
+        }
+
+        result = client.place_trailing_stop(
+            "BTCUSDT", "USDT-FUTURES", "sell", 0.01, 60_000, 0.01
+        )
+
+        body = json.loads(client.session.calls[0]["body"])
+        self.assertEqual(result["orderId"], "trail-1")
+        self.assertEqual(client.session.calls[0]["url"], "https://api.bitget.com/api/v3/trade/place-strategy-order")
+        self.assertEqual(body["category"], "USDT-FUTURES")
+        self.assertEqual(body["type"], "trailing_stop")
+        self.assertEqual(body["side"], "sell")
+        self.assertEqual(body["posSide"], "long")
+        self.assertEqual(body["marginMode"], "isolated")
+        self.assertEqual(body["trailingStopParams"], [{
+            "activationPrice": "60000",
+            "activationType": "market",
+            "trailType": "ratio",
+            "trailVariance": "0.01",
+            "preOrderType": "market",
+        }])
+
+    def test_uta_one_way_trailing_stop_is_reduce_only(self):
+        client = self.client([api_response({"orderId": "trail-1"})])
+        client.hold_mode = "one_way_mode"
+        client._account_settings = {}
+
+        client.place_trailing_stop(
+            "BTCUSDT", "USDT-FUTURES", "buy", 0.01, 60_000, 0.01
+        )
+
+        body = json.loads(client.session.calls[0]["body"])
+        self.assertEqual(body["reduceOnly"], "yes")
+        self.assertNotIn("posSide", body)
+
+    def test_uta_trailing_stop_requires_order_id_acknowledgement(self):
+        client = self.client([api_response({})])
+        client.hold_mode = "one_way_mode"
+        client._account_settings = {}
+
+        with self.assertRaisesRegex(RuntimeError, "missing orderId"):
+            client.place_trailing_stop(
+                "BTCUSDT", "USDT-FUTURES", "sell", 0.01, 60_000, 0.01
+            )
+
+    def test_get_trailing_orders_filters_by_symbol_category_and_type(self):
+        client = self.client([api_response([
+            {"orderId": "trail-1", "type": "trailing_stop", "symbol": "BTCUSDT"},
+            {"orderId": "trail-other", "type": "trailing_stop", "symbol": "ETHUSDT"},
+            {"orderId": "tpsl-1", "type": "tpsl", "symbol": "BTCUSDT"},
+        ])])
+
+        self.assertEqual(
+            client.get_trailing_orders("BTCUSDT", "USDT-FUTURES"),
+            [{"orderId": "trail-1", "type": "trailing_stop", "symbol": "BTCUSDT"}],
+        )
+        self.assertTrue(client.session.calls[0]["url"].endswith(
+            "?category=USDT-FUTURES&type=trailing_stop"
+        ))
+
+    def test_cancel_strategy_order_uses_v3_order_id_payload(self):
+        client = self.client([api_response(None)])
+        client.cancel_strategy_order("trail-1")
+        call = client.session.calls[0]
+        self.assertEqual(call["url"], "https://api.bitget.com/api/v3/trade/cancel-strategy-order")
+        self.assertEqual(json.loads(call["body"]), {"orderId": "trail-1"})
+
     def test_spot_order_payload_uses_v3_spot_category(self):
         client = self.client([api_response({"orderId": "123", "clientOid": "x"})])
         client.place_spot_order("BTCUSDT", "buy", 5)
@@ -240,8 +316,13 @@ class BitgetClientV3Tests(unittest.TestCase):
     def test_dry_run_blocks_all_mutations(self):
         client = self.client(dry_run=True)
         client.hold_mode = "hedge_mode"
+        client._account_settings = {}
         client.set_leverage("BTCUSDT", "USDT-FUTURES", 10)
         client.place_order("BTCUSDT", "USDT-FUTURES", "buy", "open", 0.01, sl=59000, tp=62000)
+        client.place_trailing_stop(
+            "BTCUSDT", "USDT-FUTURES", "sell", 0.01, 60000, 0.01
+        )
+        client.cancel_strategy_order("trail-1")
         self.assertEqual(client.session.calls, [])
 
     def test_error_40006_does_not_expose_credentials(self):

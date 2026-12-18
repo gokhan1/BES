@@ -1,4 +1,4 @@
-"""Kapsamli teknik analiz: EMA, RSI, MACD, Bollinger, ATR, hacim -> skor."""
+"""5 dakikalik hizli trend stratejisi: EMA, RSI, MACD, Bollinger ve hacim."""
 from statistics import mean
 
 
@@ -37,11 +37,11 @@ def rsi(closes, period=14):
     return 100 - 100 / (1 + ag / al)
 
 
-def macd(closes):
-    e12 = ema_series(closes, 12)
-    e26 = ema_series(closes, 26)
+def macd(closes, fast=6, slow=13, signal_period=5):
+    e12 = ema_series(closes, fast)
+    e26 = ema_series(closes, slow)
     line = [a - b for a, b in zip(e12, e26)]
-    signal = ema_series(line[-100:], 9)[-1]
+    signal = ema_series(line[-100:], signal_period)[-1]
     hist = line[-1] - signal
     return line[-1], signal, hist
 
@@ -61,16 +61,23 @@ def atr(candles, period=14):
     return mean(trs[-period:])
 
 
+def completed_candles(candles, interval_ms, now_ms):
+    return [
+        candle for candle in candles
+        if candle["ts"] + interval_ms <= now_ms
+    ]
+
+
 def analyze(symbol, candles):
     closes = [c["close"] for c in candles]
     last = closes[-1]
     price = last
-    ema20 = ema(closes, 20)
+    ema9 = ema(closes, 9)
+    ema21 = ema(closes, 21)
     ema50 = ema(closes, 50)
-    ema200 = ema(closes, 200)
-    r = rsi(closes)
-    m_line, m_signal, m_hist = macd(closes)
-    bb_up, bb_mid, bb_dn = bollinger(closes)
+    r = rsi(closes, 7)
+    _, _, m_hist = macd(closes)
+    _, bb_mid, _ = bollinger(closes)
     a = atr(candles)
     vol_now = candles[-1]["volume"]
     vol_avg = mean([c["volume"] for c in candles[-21:-1]])
@@ -79,50 +86,42 @@ def analyze(symbol, candles):
     score = 0.0
     notes = []
     # 1) Trend (EMA dizilimi) agirlik 0.35
-    if ema20 > ema50 > ema200:
+    if ema9 > ema21 > ema50:
         score += 0.35
-        notes.append("EMA dizilimi yukseliş (20>50>200)")
-    elif ema20 < ema50 < ema200:
+        notes.append("EMA dizilimi yukseliş (9>21>50)")
+    elif ema9 < ema21 < ema50:
         score -= 0.35
-        notes.append("EMA dizilimi düşüş (20<50<200)")
-    elif ema20 > ema50:
+        notes.append("EMA dizilimi düşüş (9<21<50)")
+    elif ema9 > ema21:
         score += 0.15
-        notes.append("EMA20>EMA50 zayif yukseliş")
-    elif ema20 < ema50:
+        notes.append("EMA9>EMA21 zayif yukseliş")
+    elif ema9 < ema21:
         score -= 0.15
-        notes.append("EMA20<EMA50 zayif düşüş")
+        notes.append("EMA9<EMA21 zayif düşüş")
 
     # 2) MACD momentum agirlik 0.25
     hist_norm = m_hist / (a * price + 1e-9) * 100
     score += max(-0.25, min(0.25, hist_norm * 0.05))
     notes.append(f"MACD hist {m_hist:.4f}")
 
-    # 3) RSI agirlik 0.20
-    if r < 30:
-        score += 0.20
-        notes.append(f"RSI {r:.1f} asiri satim")
-    elif r > 70:
-        score -= 0.20
-        notes.append(f"RSI {r:.1f} asiri alim")
-    elif 45 <= r <= 65:
-        score += 0.08
-        notes.append(f"RSI {r:.1f} momentum guclu")
-    elif 35 <= r < 55:
-        score -= 0.08
-        notes.append(f"RSI {r:.1f} momentum zayif")
+    # 3) RSI momentum teyidi agirlik 0.15
+    if r >= 55:
+        score += 0.15
+        notes.append(f"RSI {r:.1f} pozitif momentum")
+    elif r <= 45:
+        score -= 0.15
+        notes.append(f"RSI {r:.1f} negatif momentum")
 
-    # 4) Bollinger konumu agirlik 0.10
-    bb_width = bb_up - bb_dn
-    pos = (price - bb_dn) / (bb_width + 1e-9)
-    if pos < 0.1:
+    # 4) Bollinger orta cizgisi trend teyidi agirlik 0.10
+    if price > bb_mid:
         score += 0.10
-        notes.append("Bollinger alt banda yakin")
-    elif pos > 0.9:
+        notes.append("Fiyat Bollinger orta cizgisinin ustunde")
+    elif price < bb_mid:
         score -= 0.10
-        notes.append("Bollinger ust banda yakin")
+        notes.append("Fiyat Bollinger orta cizgisinin altinda")
 
     # 5) Hacim teyidi agirlik 0.10
-    if vol_now > vol_avg * 1.3:
+    if vol_avg > 0 and vol_now > vol_avg * 1.3:
         score += 0.10 if score > 0 else -0.10
         notes.append(f"Hacim ortalamanin {vol_now / vol_avg:.1f} kati")
     score = max(-1.0, min(1.0, score))
@@ -134,7 +133,7 @@ def analyze(symbol, candles):
     return {
         "symbol": symbol,
         "price": round(price, 6),
-        "ema20": round(ema20, 6), "ema50": round(ema50, 6), "ema200": round(ema200, 6),
+        "ema9": round(ema9, 6), "ema21": round(ema21, 6), "ema50": round(ema50, 6),
         "rsi": round(r, 1),
         "macd_hist": round(m_hist, 6),
         "atr": a,

@@ -56,6 +56,7 @@ def build_report(report):
         futures_pnl_line = f"Açık futures PnL toplamı: {positions_pnl:+.2f} USDT"
     lines = [
         f"BES BOT DURUM RAPORU — {report['time']}",
+        f"Futures emir modu: {'DRY-RUN (emir gönderilmedi)' if report.get('dry_run', True) else 'CANLI'}",
         f"UTA özsermaye: {account['equity']:.2f} USDT | "
         f"USDT Spot kullanılabilir: {account['available']:.2f} USDT | "
         f"Marjin özsermayesi: {account.get('effective_equity_usd', 0):.2f} USD",

@@ -1,10 +1,10 @@
 # BES Bot
 
-Bitget Unified Trading Account (UTA) V3 üzerinde vadeli işlem stratejisi ve 50 USDT paritesini tarayan spot botu. GitHub Actions botları her 15 dakikada bir çalıştırabilir ve Telegram’a rapor gönderebilir.
+Bitget Unified Trading Account (UTA) V3 üzerinde vadeli işlem stratejisi ve spot botu. Futures workflow’u her 5 dakikada bir çalışır; spot taraması GitHub Actions ile 15 dakikada bir yapılabilir.
 
 ## Strateji
-- 15 dakikalık mumlar; EMA 20/50/200, MACD, RSI, Bollinger konumu ve hacim teyidinden birleşik skor üretir. Skor eşiği 0.55’tir.
-- 10x kaldıraç hedefi, işlem başı %3 risk, SL = 1.5×ATR, TP = 2.5×ATR.
+- Futures botu her 5 dakikada bir çalışır; yalnızca kapanmış 5 dakikalık mumlarla EMA 9/21/50, hızlı MACD (6/13/5), RSI 7, Bollinger konumu ve hacim teyidinden birleşik skor üretir. Skor eşiği 0.55’tir.
+- Futures canlı işlem limiti: işlem başına 5 USDT teminat (25x ile yaklaşık 125 USDT nominal), en fazla 3 açık pozisyon / toplam 15 USDT teminat; SL = 1.5×ATR, TP = 2.5×ATR. Spot ile aynı %1 iz süren stop borsada native UTA trailing emri olarak çalışır.
 - Ters sinyal gelirse mevcut pozisyon kapatılır.
 
 ## Bitget API kurulumu
@@ -12,7 +12,7 @@ Bitget Unified Trading Account (UTA) V3 üzerinde vadeli işlem stratejisi ve 50
 2. API Key izinlerinde `Unified account management` için read/write, `Unified account trade` için read/write ve spot emirleri için gerekli `Spot trade` read/write izinlerini aç. Withdraw izni verme.
 3. GitHub deposunda **Settings → Secrets and variables → Actions** bölümüne aynı API kaydından alınan `BITGET_API_KEY`, `BITGET_SECRET`, `BITGET_PASSPHRASE` değerlerini ekle. API Key, Bitget isteğindeki `ACCESS-KEY` başlığına gönderilir; ayrı bir “Access Key” alanı yoktur.
 4. Telegram raporu için `TELEGRAM_BOT_TOKEN` ve `TELEGRAM_CHAT_ID` secret’larını ekle.
-5. Actions sekmesinde **BES Bot** ve **BES Spot Bot** workflow’larını etkin tut. Futures workflow’u `BES_DRY_RUN=1`, Spot workflow’u canlı emirler için `BES_DRY_RUN=0` ile yapılandırılmıştır.
+5. Actions sekmesinde **BES Bot** ve **BES Spot Bot** workflow’larını etkin tut. Futures workflow’u 5 dakikada bir canlı emir modunda (`BES_DRY_RUN=0`), Spot workflow’u da canlı emirler için yapılandırılmıştır.
 
 ## Telegram spot komutları
 `TELEGRAM_BOT_TOKEN` ve `TELEGRAM_CHAT_ID` tanımlı olmalıdır. Spot botu yalnızca bu kimlikle eşleşen özel sohbetten gelen `/help`, `/status`, `/balance`, `/positions`, `/pause` ve `/resume` komutlarını kabul eder. Komutlar Telegram `getUpdates` ile alındığından botta webhook tanımlı olmamalıdır. Railway’de komutlar botun kontrol döngüsünde; GitHub Actions kullanımında sonraki 15 dakikalık çalıştırmada işlenir.
@@ -30,7 +30,7 @@ Rapor, coin bazında açık futures miktarı, yönü, giriş/mark fiyatı ve anl
 Spot PnL için GitHub Actions secret'ı olarak `BES_SPOT_AVG_COSTS` ekleyebilirsin. Değeri coin başına ortalama alış fiyatını USD olarak içeren JSON nesnesidir; örneğin `{"BTC":52000,"ETH":2800}`. Bu değerleri repoya ekleme. Maliyet girilmeyen coinlerin miktarı ve güncel USD değeri raporlanır, PnL'si hesaplanmaz. Ortalama maliyet, mevcut bakiyeye karşılık gelen alış maliyetini yansıtmalıdır.
 
 ## Dry-run ve canlı emirler
-Futures workflow’u `BES_DRY_RUN=1` ile çalışır. Spot workflow’u canlı moda ayarlıdır: her alım 5 USDT’dir. Toplam sermaye 50 USDT veya altındaysa açılabilecek toplam spot pozisyon maliyeti tüm sermayeyle sınırlandırılır; sermaye 50 USDT üzerindeyse açık pozisyonların toplamı sermayenin %25’iyle sınırlandırılır. Spot bot yeni alımları yalnızca Telegram komut kanalı doğrulandığında, yeterli USDT ve strateji sinyali olduğunda gönderir; satışlar iz süren stop kuralına göre yapılır.
+Futures workflow’u canlı modda çalışır; Telegram raporunda emir modu belirtilir. Her pozisyonun teminat hedefi 5 USDT ve kaldıracı 25x’tir; toplam teminat 15 USDT ve açık pozisyon sayısı 3 ile sınırlıdır. Emir açılışında borsaya ATR tabanlı SL/TP ve Spot botla aynı yüzde bazlı (%1 varsayılanı) native iz süren stop gönderilir. `BES_FUTURES_TRAILING_STOP_PCT` ile iz süren stop oranı ayarlanabilir; oran varsayılanı `0.01`’dir. İz süren emir UTA V3 `trailing_stop` strateji emridir ve pozisyon/stop emirleri takip edilerek yinelenen emirlerin açılması engellenir. `BES_DRY_RUN=1` ile futures emirleri simüle edilebilir. Spot workflow’u canlı moda ayarlıdır: her alım 5 USDT’dir. Toplam sermaye 50 USDT veya altındaysa açılabilecek toplam spot pozisyon maliyeti tüm sermayeyle sınırlandırılır; sermaye 50 USDT üzerindeyse açık pozisyonların toplamı sermayenin %25’iyle sınırlandırılır. Spot bot yeni alımları yalnızca Telegram komut kanalı doğrulandığında, yeterli USDT ve strateji sinyali olduğunda gönderir; satışlar iz süren stop kuralına göre yapılır.
 
 Bitget API Key’de IP kısıtlaması açıksa GitHub-hosted runner IP’leri değişebildiğinden erişim başarısız olabilir. Sabit çıkış IP’si olan bir runner kullan veya Bitget’in IP whitelist gerekliliklerini kendi güvenlik politikanla uyumlu şekilde ayarla.
 

@@ -7,17 +7,18 @@ import os
 import sys
 from datetime import datetime, timezone
 from bitget_client import BitgetClient
-from strategy import analyze
+from strategy import analyze, completed_candles
 from trader import manage_symbol
 from report import build_report, parse_spot_avg_costs, send_telegram
 
 SYMBOLS = ["BTCUSDT", "ETHUSDT", "SOLUSDT"]
 PRODUCT_TYPE = "USDT-FUTURES"
-GRANULARITY = "15m"
+GRANULARITY = "5m"
+GRANULARITY_MS = 5 * 60 * 1000
 
 
 def main():
-    dry_run = os.getenv("BES_DRY_RUN", "0") == "1"
+    dry_run = os.getenv("BES_DRY_RUN", "1") == "1"
     tg_token = os.getenv("TELEGRAM_BOT_TOKEN")
     tg_chat = os.getenv("TELEGRAM_CHAT_ID")
     client = BitgetClient(
@@ -45,6 +46,7 @@ def main():
 
     report = {
         "time": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC"),
+        "dry_run": dry_run,
         "account": account,
         "symbols": [],
     }
@@ -70,8 +72,10 @@ def main():
     for symbol in SYMBOLS:
         try:
             candles = client.get_candles(symbol, PRODUCT_TYPE, GRANULARITY, limit=250)
-            if len(candles) < 210:
-                raise RuntimeError(f"yetersiz mum verisi ({len(candles)})")
+            now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
+            candles = completed_candles(candles, GRANULARITY_MS, now_ms)
+            if len(candles) < 60:
+                raise RuntimeError(f"yetersiz kapanmış mum verisi ({len(candles)})")
             analysis = analyze(symbol, candles)
             actions = manage_symbol(
                 client, symbol, PRODUCT_TYPE, analysis, positions=positions
