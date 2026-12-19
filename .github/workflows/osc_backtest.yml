@@ -10,4 +10,4 @@ jobs:
         with:
           python-version: "3.12"
       - run: pip install requests
-      - run: python .github/workflows/osc_backtest.py --days 90 --gran 15m
+      - run: python .github/workflows/osc_backtest.py --days 180 --gran 15m
