@@ -10,13 +10,13 @@ jobs:
         with:
           python-version: "3.12"
       - run: pip install requests
-      - name: Test 1 - 1H filtresiz
-        run: python .github/workflows/osc_backtest.py --days 365 --gran 1H
+       - name: Trend 1H
+        run: python .github/workflows/trend_backtest.py --days 365 --gran 1H
 
-      - name: Test 2 - 1H + 4H trend filtresi
+      - name: Trend 4H
         if: always()
-        run: python .github/workflows/osc_backtest.py --days 365 --gran 1H --htf
+        run: python .github/workflows/trend_backtest.py --days 365 --gran 4H
 
-      - name: Test 3 - 4H
+      - name: Trend 1H onceki yil
         if: always()
-        run: python .github/workflows/osc_backtest.py --days 365 --gran 4H
+        run: python .github/workflows/trend_backtest.py --days 365 --offset-days 365 --gran 1H
