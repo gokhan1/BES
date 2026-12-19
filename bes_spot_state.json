@@ -1,12 +1,3 @@
 {
-  "SOLUSDT": {
-    "base_balance_baseline": 2.285e-05,
-    "cost": 57.86,
-    "highest_price": 57.86,
-    "opened_candle_ts": 1797636600000,
-    "qty": 0.0864,
-    "stop_price": 57.2814,
-    "time": "2026-12-18 23:39"
-  },
   "_telegram_update_id": 46260325
 }
