@@ -5,14 +5,15 @@ Salinim (range / ortalamaya donus) stratejisi - Bitget USDT-FUTURES backtest
 - Gercek emir GONDERMEZ.
 
 Kullanim:
-    python osc_backtest.py                 # 90 gun, 15m, BTC/ETH/SOL
-    python osc_backtest.py --days 60 --gran 5m
-    python osc_backtest.py --synthetic     # internet yok / kod testi (sahte veri)
+    python osc_backtest.py                              # 90 gun, 15m, varsayilan semboller
+    python osc_backtest.py --days 365 --gran 1H
+    python osc_backtest.py --days 365 --gran 1H --htf   # + 4H trend filtresi
+    python osc_backtest.py --days 365 --gran 4H
+    python osc_backtest.py --symbols SOLUSDT ZECUSDT    # sembol listesini degistir
+    python osc_backtest.py --synthetic                  # internet yok / kod testi (sahte veri)
 
 Railway'de (ayri bir servis olarak):
     python osc_backtest.py --telegram --hold
-    --telegram : sonucu TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID ile Telegram'a yollar
-    --hold     : bitince kapanmaz, bekler (Railway yeniden baslatma dongusune girmesin diye)
 
 Strateji (kapanmis mumda sinyal, bir sonraki mumun acilisinda giris):
   LONG : kapanis < alt Bollinger bandi VE RSI < rsi_lo VE ADX < adx_max (yatay piyasa)
@@ -21,6 +22,8 @@ Strateji (kapanmis mumda sinyal, bir sonraki mumun acilisinda giris):
   Stop  (SL) : giris -/+ sl_atr * ATR
   Zaman stopu: max_bars mum icinde hedefe gitmezse kapat
   Filtre     : TP mesafesi min_tp_pct'den kucukse islem yok (komisyon yer)
+  --htf      : 4H ADX > htf_adx_max ise (4H'de trend varsa) islem acma.
+               Sadece KAPANMIS 4H mumlar kullanilir (gelecek bilgisi yok).
 """
 import argparse
 import io
@@ -34,9 +37,16 @@ import requests
 
 BASE = "https://api.bitget.com"
 PRODUCT_TYPE = "USDT-FUTURES"
-SYMBOLS = ["BTCUSDT", "ETHUSDT", "SOLUSDT"]
+SYMBOLS = ["SOLUSDT", "XRPUSDT", "NEARUSDT", "TAOUSDT", "LTCUSDT", "ZECUSDT"]
 
-GRAN_MS = {"5m": 5 * 60_000, "15m": 15 * 60_000, "30m": 30 * 60_000, "1H": 60 * 60_000}
+HTF_MS = 4 * 60 * 60_000
+GRAN_MS = {
+    "5m": 5 * 60_000,
+    "15m": 15 * 60_000,
+    "30m": 30 * 60_000,
+    "1H": 60 * 60_000,
+    "4H": HTF_MS,
+}
 
 PARAMS = dict(
     bb_n=20, bb_k=2.0,
@@ -45,6 +55,8 @@ PARAMS = dict(
     atr_n=14, sl_atr=1.5,
     min_tp_pct=0.004,   # %0.4: komisyon + slipaj sonrasi anlamli olsun
     max_bars=24,
+    use_htf=False,      # --htf ile acilir
+    htf_adx_max=25,     # 4H ADX bu degerin ustundeyse islem yok (SABIT, sonuca gore ayarlama)
 )
 
 FEE = 0.0006    # taker, tek yon (%0.06) - Bitget'te hesabina gore kontrol et
@@ -93,7 +105,7 @@ def fetch_candles(symbol, gran, days):
 
 
 def synthetic_candles(n=6000, seed=1):
-    """Kod testi icin sahte veri: ortalamaya donen + arada trend bolgeleri."""
+    """Kod testi icin sahte veri: ortalamaya donen + arada trend bolgeleri (15m)."""
     rnd = random.Random(seed)
     price, mean = 100.0, 100.0
     t0 = 1_700_000_000_000
@@ -175,12 +187,50 @@ def atr_adx(candles, atr_n, adx_n):
     return atr, wilder(dx, adx_n)
 
 
+def htf_adx_series(candles, p):
+    """Her temel mum icin: o mum KAPANDIGINDA kapanmis olan son 4H mumun ADX degeri.
+    Taban mumlardan 4H mum uretilir (ek veri cekmez). Eksik mumlu 4H dilimleri atlanir.
+    Gelecek bilgisi yok: henuz kapanmamis 4H mum hic kullanilmaz."""
+    out = [None] * len(candles)
+    if len(candles) < 2:
+        return out
+    step = candles[1][0] - candles[0][0]
+    if step <= 0 or HTF_MS % step != 0:
+        return out
+    per = HTF_MS // step
+    buckets = {}
+    for c in candles:
+        buckets.setdefault(c[0] // HTF_MS, []).append(c)
+    agg = []
+    for b in sorted(buckets):
+        grp = buckets[b]
+        if len(grp) < per:
+            continue
+        agg.append((
+            b * HTF_MS, grp[0][1], max(x[2] for x in grp),
+            min(x[3] for x in grp), grp[-1][4], sum(x[5] for x in grp),
+        ))
+    if len(agg) < 3 * p["adx_n"]:
+        return out
+    _, adx4 = atr_adx(agg, p["atr_n"], p["adx_n"])
+    k = -1
+    for i, c in enumerate(candles):
+        close_t = c[0] + step
+        while k + 1 < len(agg) and agg[k + 1][0] + HTF_MS <= close_t:
+            k += 1
+        out[i] = adx4[k] if k >= 0 else None
+    return out
+
+
 def build_indicators(candles, p):
     closes = [c[4] for c in candles]
     mid, sd = sma_std(closes, p["bb_n"])
     rsi = rsi_series(closes, p["rsi_n"])
     atr, adx = atr_adx(candles, p["atr_n"], p["adx_n"])
-    return dict(mid=mid, sd=sd, rsi=rsi, atr=atr, adx=adx)
+    ind = dict(mid=mid, sd=sd, rsi=rsi, atr=atr, adx=adx)
+    if p.get("use_htf"):
+        ind["htf"] = htf_adx_series(candles, p)
+    return ind
 
 
 # ------------------------------------------------------------------ sinyal
@@ -191,6 +241,10 @@ def signal(i, candles, ind, p):
         return None
     if adx > p["adx_max"]:
         return None  # trend var, salinim stratejisi devre disi
+    if p.get("use_htf"):
+        h4 = ind["htf"][i]
+        if h4 is None or h4 > p["htf_adx_max"]:
+            return None  # 4H'de trend var (ya da veri yok): islem acma
     close = candles[i][4]
     upper, lower = mid + p["bb_k"] * sd, mid - p["bb_k"] * sd
     if close < lower and rsi < p["rsi_lo"]:
@@ -312,11 +366,20 @@ def main():
     ap.add_argument("--gran", default="15m", choices=list(GRAN_MS))
     ap.add_argument("--synthetic", action="store_true")
     ap.add_argument("--symbols", nargs="*", default=SYMBOLS)
+    ap.add_argument("--htf", action="store_true", help="4H ADX trend filtresini ac")
+    ap.add_argument("--htf-adx", type=float, default=PARAMS["htf_adx_max"],
+                    help="4H ADX ust siniri (varsayilan 25)")
     ap.add_argument("--telegram", action="store_true")
     ap.add_argument("--hold", action="store_true")
     a = ap.parse_args()
     tee = Tee(sys.stdout)
     sys.stdout = tee
+
+    params = dict(PARAMS, use_htf=a.htf, htf_adx_max=a.htf_adx)
+    print(f"Ayar: gran={a.gran} days={a.days} htf={'ACIK, 4H ADX<=%g' % a.htf_adx if a.htf else 'kapali'}")
+    print(f"Semboller: {', '.join(a.symbols)}")
+    if a.htf and a.gran == "4H":
+        print("Uyari: gran=4H iken --htf ayni mumun ADX'ini tekrar kullanir; anlamli degil.")
 
     all_trades = []
     for k, sym in enumerate(a.symbols):
@@ -328,7 +391,7 @@ def main():
         if len(candles) < WARMUP + 50:
             print(f"{sym}: yetersiz veri ({len(candles)} mum)", file=sys.stderr)
             continue
-        tr = backtest(sym, candles, PARAMS)
+        tr = backtest(sym, candles, params)
         all_trades += tr
         summarize(f"{sym} ({len(candles)} mum)", tr)
 
@@ -342,8 +405,16 @@ def main():
     summarize("TUMU", all_trades)
     summarize("ILK %70 (gelistirme donemi)", [t for t in all_trades if t["t0"] < split])
     summarize("SON %30 (gorulmemis test)", [t for t in all_trades if t["t0"] >= split])
+
+    # Tutarlilik kontrolu: 3 esit dilim (islem sayisina gore, zaman sirasiyla)
+    srt = sorted(all_trades, key=lambda t: t["t0"])
+    for k in range(3):
+        part = srt[k * len(srt) // 3:(k + 1) * len(srt) // 3]
+        summarize(f"DILIM {k + 1}/3", part)
+
     print("\nNot: Semboller ayni anda acik pozisyon tutabilir; sermaye simulasyonu bunu ayri modellemez.")
     print("Not: Parametreleri sonuca gore tekrar tekrar ayarlama (overfitting). Karar son %30'a gore verilmeli.")
+    print("Not: Gecer notu: son %30 PF>1.15 VE 3 dilimin en az 2'sinde PF>1 VE >=100 islem.")
     finish(a, tee)
 
 
