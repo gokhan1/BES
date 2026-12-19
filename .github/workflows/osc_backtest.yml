@@ -10,7 +10,7 @@ jobs:
         with:
           python-version: "3.12"
       - run: pip install requests
-            - name: Test 1 - 1H filtresiz
+      - name: Test 1 - 1H filtresiz
         run: python .github/workflows/osc_backtest.py --days 365 --gran 1H
 
       - name: Test 2 - 1H + 4H trend filtresi
