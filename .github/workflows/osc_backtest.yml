@@ -10,7 +10,7 @@ jobs:
         with:
           python-version: "3.12"
       - run: pip install requests
-       - name: Trend 1H
+      - name: Trend 1H
         run: python .github/workflows/trend_backtest.py --days 365 --gran 1H
 
       - name: Trend 4H
