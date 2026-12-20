@@ -1,3 +1,12 @@
 {
+  "ADAUSDT": {
+    "base_balance_baseline": 0.0,
+    "cost": 0.1331,
+    "highest_price": 0.1331,
+    "opened_candle_ts": 1797725700000,
+    "qty": 37.565,
+    "stop_price": 0.131769,
+    "time": "2026-12-20 00:18"
+  },
   "_telegram_update_id": 46260325
 }
