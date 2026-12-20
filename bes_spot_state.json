@@ -1,3 +1,12 @@
 {
+  "LTCUSDT": {
+    "base_balance_baseline": 7.87e-05,
+    "cost": 42.81,
+    "highest_price": 42.81,
+    "opened_candle_ts": 1797763500000,
+    "qty": 0.1167,
+    "stop_price": 42.3819,
+    "time": "2026-12-20 10:59"
+  },
   "_telegram_update_id": 46260325
 }
