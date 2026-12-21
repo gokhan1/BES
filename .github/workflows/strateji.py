@@ -3,14 +3,14 @@ import sys, time
 import numpy as np
 import pandas as pd
 
-SYMBOLS = ["SOL/USDT:USDT", "INJ/USDT:USDT"]
-DAYS = 180
+SYMBOLS = ["XRP/USDT:USDT", "NEAR/USDT:USDT", "LTC/USDT:USDT"]
+DAYS = 365
 START_CASH = 1000.0
 RISK = 0.005          # parite basi %0.5 (ikisi birlikte %1)
 MAX_LEV = 3
 FEE = 0.0006          # islem yonu basina; kendi oranini yaz
 SLIP = 0.0002
-ADX_TREND, ADX_RANGE = 25, 20
+ADX_TREND, ADX_RANGE = 25, -1
 DAY_LIMIT = 0.02      # gunluk zarar siniri (parite basi)
 
 
