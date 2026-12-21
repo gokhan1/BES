@@ -3,9 +3,13 @@ name: strateji-backtest
 on:
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   backtest:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
 
@@ -13,8 +17,14 @@ jobs:
         with:
           python-version: "3.12"
 
-      - run: pip install ccxt pandas numpy
+      - run: pip install ccxt==4.* pandas numpy
 
-      - run: python .github/workflows/Strateji.py
+      - name: Backtest
+        run: python .github/workflows/Strateji.py
 
       - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: islemler-csv
+          path: islemler_*.csv
+          retention-days: 14
