@@ -1,0 +1,16 @@
+name: strateji-backtest
+on: workflow_dispatch
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install ccxt pandas numpy
+      - run: python .github/workflows/strateji.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: islemler
+          path: islemler_*.csv
