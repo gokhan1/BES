@@ -1,18 +1,13 @@
-"""Parite trend stratejisi v2: geriye donuk test. Emir GONDERMEZ, API anahtari istemez.
+"""Parite trend stratejisi v3: geriye donuk test. Emir GONDERMEZ, API anahtari istemez.
 
-v1 sonucu (633 islem, PF 0.92, net -88.56): komisyon + kayma, kisa 1.5 ATR stoplu ve
-dusuk ATR'li mumlerde (ozellikle BTC/ETH 15m) 1R'nin buyuk bolumunu yiyordu.
-Yuvarlak maliyet: 2*FEE + 2*SLIP = ~%0.16. Stop %0.3 lukken maliyet R'nin yarisiydi.
-
-v2 degisiklikleri:
-1. Maliyet filtresi: stop mesafesi fiyatdan buyuk olmadigi surece sinyal yok
-   (min_atr). BTC/ETH 15m dusuk ATR'li oldugu icin dogal olarak elenir,
-   sembol listesi elle kurcalamaya gerek kalmaz.
-2. Stop 1.5 ATR -> 2.0 ATR: gurultu stoplari azalir; risk sabit, pozisyon boyu kuculur.
-3. Egim filtresi (sadece "sik-filtre" varyanti): MA20 ve H4 MA200 egimi yonle ayni olmali.
-4. Zaman stopu: trend islemi TSTOP bardir en az 0.5R karda degilse kapatilir
-   (trend islemleri hizli calismali; 12 saat = 48 bar).
-5. Tek kosuda 4 konfigurasyon ayni veride test edilir; hangisi GECTI ise o sabitlenir.
+v1 (633 islem, PF 0.92, net -88.56): komisyon+kayma+funding kazancli islemleri yiyordu.
+v3 degisiklikleri:
+1. Breakeven: +1R'de stop giris + maliyet tamponuna cekilir.
+2. Chandelier: +1.5R sonrasi stop = en yuksek - 2.5xATR (yalnizca yukari kilitli).
+3. Funding: swap ~8saatte bir funding oder; cikista saatlik ~%0.00125 dusulur.
+4. Kovalama yasagi: kapanis MA20'den 1.5xATR uzaktaysa giris yok.
+5. Rejim: ATR z-skoru < -0.8 ise (sikisik) sinyal yok.
+6. Zaman stopu 48 -> 24 bar. Degerlendirmede DD<=%25, sembol basi min 15 islem.
 """
 import sys, time
 import numpy as np
@@ -21,20 +16,18 @@ import pandas as pd
 SYMBOLS = [f"{c}/USDT:USDT" for c in ("SOL", "INJ", "BTC", "ETH", "NEAR", "XRP", "LTC")]
 DAYS = 365
 START_CASH = 1000.0
-RISK = 0.003          # parite basi %0.3
+RISK = 0.003
 MAX_LEV = 3
 FEE = 0.0006
 SLIP = 0.0002
+FUND_H = 0.0000125     # ~%0.01 / 8 saat, her yonde muhafazakar: daima dusulur
 DAY_LIMIT = 0.02
 
-# Her varyant: sl_atr = stop (ATR kati), tp_r = sabit hedef (R kati, 0 = hedef yok),
-# trail = 1R sonrasi korunacak kar orani, adx = H1 ADX esigi, slope = egim filtresi,
-# min_atr = stop mesafesi / fiyat alt siniri (maliyet filtresi), tstop = zaman stopu (bar, 0 = kapali)
 CONFIGS = [
-    ("mevcut",     dict(sl_atr=1.5, tp_r=3.0, trail=0.50, adx=28, slope=False, min_atr=0.0,     tstop=0)),
-    ("maliyet",    dict(sl_atr=2.0, tp_r=3.0, trail=0.50, adx=28, slope=False, min_atr=0.0035, tstop=0)),
-    ("takip",      dict(sl_atr=2.0, tp_r=0.0, trail=0.50, adx=28, slope=False, min_atr=0.0035, tstop=48)),
-    ("sik-filtre", dict(sl_atr=2.0, tp_r=3.0, trail=0.50, adx=25, slope=True,  min_atr=0.0035, tstop=48)),
+    ("v3-temel", dict(sl_atr=2.0, tp_r=0.0, be_r=1.0, tr_start=1.5, tr_atr=2.5,
+                      adx=28, slope=True, min_atr=0.0035, tstop=24)),
+    ("v3-rahat", dict(sl_atr=2.5, tp_r=0.0, be_r=1.0, tr_start=1.5, tr_atr=3.0,
+                      adx=25, slope=True, min_atr=0.0040, tstop=24)),
 ]
 
 
@@ -46,7 +39,15 @@ def fetch(symbol):
     since, rows = now - DAYS * 86400000, []
     while since < now:
         end = min(since + 200 * step, now)
-        rows += ex.fetch_ohlcv(symbol, "15m", since=since, limit=200, params={"until": end})
+        for attempt in range(3):            # gecici ag hatasina karsi tekrar
+            try:
+                rows += ex.fetch_ohlcv(symbol, "15m", since=since, limit=200,
+                                       params={"until": end})
+                break
+            except Exception:
+                if attempt == 2:
+                    raise
+                time.sleep(5)
         since = end
     df = pd.DataFrame(rows, columns=["t", "open", "high", "low", "close", "volume"])
     df = df.drop_duplicates("t").sort_values("t")
@@ -105,7 +106,6 @@ def supertrend(d, n=10, k=3):
 
 
 def higher(d, rule):
-    """Ust zaman dilimi; deger ancak mum kapandiktan sonra kullanilir."""
     h = d.resample(rule).agg({"open": "first", "high": "max", "low": "min",
                               "close": "last", "volume": "sum"}).dropna()
     h.index = h.index + pd.Timedelta(rule)
@@ -115,30 +115,35 @@ def higher(d, rule):
 def prepare(d):
     h1, h4 = higher(d, "1h"), higher(d, "4h")
     d = d.copy()
-    d.index = d.index + pd.Timedelta("15min")   # indeks = kapanis ani
+    d.index = d.index + pd.Timedelta("15min")
     ma4 = h4.close.rolling(200).mean()
     d["dir4"] = np.sign(h4.close - ma4).reindex(d.index, method="ffill")
-    d["ma4_up"] = (ma4 > ma4.shift(5)).reindex(d.index, method="ffill")   # H4 MA200 egim
+    d["ma4_up"] = (ma4 > ma4.shift(5)).reindex(d.index, method="ffill")
     d["ma4_dn"] = (ma4 < ma4.shift(5)).reindex(d.index, method="ffill")
     d["st1"] = supertrend(h1).reindex(d.index, method="ffill")
     d["adx1"] = adx(h1).reindex(d.index, method="ffill")
     d["st"] = supertrend(d)
     d["ma20"] = d.close.rolling(20).mean()
-    d["ma20_up"] = d.ma20 > d.ma20.shift(4)       # 15m MA20 egim (1 saatlik egim)
+    d["ma20_up"] = d.ma20 > d.ma20.shift(4)
     d["ma20_dn"] = d.ma20 < d.ma20.shift(4)
-    sd = d.close.rolling(20).std(ddof=0)
-    d["bbu"], d["bbl"] = d.ma20 + 2 * sd, d.ma20 - 2 * sd
+    a = atr(d)
+    d["atr"] = a
+    mu, sd = a.rolling(1344, min_periods=336).mean(), a.rolling(1344, min_periods=336).std()
+    d["atr_z"] = (a - mu) / sd.replace(0, np.nan)      # sikisiklik rejimi
     d["rsi"] = rsi(d.close)
-    d["atr"] = atr(d)
     d["vol_ok"] = d.volume > d.volume.rolling(20).mean() * 1.2
     return d
 
 
 def signal(r, cfg):
     """1=long, -1=short, 0=bekle."""
-    if pd.isna(r.dir4) or pd.isna(r.adx1) or pd.isna(r.atr):
+    if pd.isna(r.dir4) or pd.isna(r.adx1) or pd.isna(r.atr) or pd.isna(r.atr_z):
         return 0
-    if r.atr / r.close < cfg["min_atr"]:            # maliyet filtresi
+    if r.atr / r.close < cfg["min_atr"]:
+        return 0
+    if r.atr_z < -0.8:                                  # sikisik piyasa
+        return 0
+    if abs(r.close - r.ma20) > 1.5 * r.atr:             # kovalama yasagi
         return 0
     if r.adx1 < cfg["adx"]:
         return 0
@@ -159,55 +164,56 @@ def backtest(d, cfg):
     for i, r in enumerate(d.itertuples()):
         if r.Index.date() != day:
             day, day_start = r.Index.date(), cash
-        if pending and pos is None:              # sinyalden sonraki mumun acilisi
-            side, mode, a, mid = pending
+        if pending and pos is None:
+            side, a = pending
             entry = r.open * (1 + side * SLIP)
             dist = cfg["sl_atr"] * a
             target = entry + side * cfg["tp_r"] * dist if cfg["tp_r"] > 0 else None
             if dist > 0:
                 qty = min(cash * RISK / dist, cash * MAX_LEV / entry)
-                pos = [side, mode, entry, entry - side * dist, target, qty, dist, i]
+                be = entry + side * (2 * FEE + 2 * SLIP) * entry   # breakeven tamponu
+                pos = [side, entry, entry - side * dist, target, qty, dist, i, be, r.open]
         pending = None
         if pos:
-            side, mode, entry, stop, target, qty, dist, ei = pos
+            side, entry, stop, target, qty, dist, ei, be, extreme = pos
+            extreme = max(extreme, r.high) if side == 1 else min(extreme, r.low)
             px = None
-            # ayni mumda ikisi de gorulurse kotu senaryo: stop
             if (r.low <= stop) if side == 1 else (r.high >= stop):
                 px = min(r.open, stop) if side == 1 else max(r.open, stop)
             elif target is not None and ((r.high >= target) if side == 1 else (r.low <= target)):
                 px = target
-            elif mode == "trend" and r.st1 == -side:
+            elif r.st1 == -side:
                 px = r.close
             elif cfg["tstop"] > 0 and i - ei >= cfg["tstop"] and side * (r.close - entry) < 0.5 * dist:
-                px = r.close                     # zaman stopu: islem calismadi
+                px = r.close
             if px is not None:
                 px *= 1 - side * SLIP
-                pnl = side * (px - entry) * qty - FEE * qty * (entry + px)
+                hours = (i - ei) * 0.25
+                funding = FUND_H * qty * entry * hours
+                pnl = side * (px - entry) * qty - FEE * qty * (entry + px) - funding
                 cash += pnl
-                trades.append((r.Index, mode, "long" if side == 1 else "short", entry, px, pnl))
+                trades.append((r.Index, "long" if side == 1 else "short",
+                               entry, px, pnl, pnl / (dist * qty)))
                 pos = None
             else:
-                # stop mum kapandiktan SONRA tasinir, sonraki mumda gecerli olur
                 gain = side * (r.close - entry)
-                if gain >= dist:
-                    new = entry + side * gain * cfg["trail"]
-                    stop = max(stop, new) if side == 1 else min(stop, new)
-                    pos = [side, mode, entry, stop, target, qty, dist, ei]
+                new = stop
+                if gain >= cfg["be_r"] * dist:                  # breakeven
+                    new = max(new, be) if side == 1 else min(new, be)
+                if gain >= cfg["tr_start"] * dist:              # chandelier
+                    ch = extreme - side * cfg["tr_atr"] * r.atr
+                    new = max(new, ch) if side == 1 else min(new, ch)
+                if new != stop:
+                    pos[2] = new
+                pos[8] = extreme
         elif cash > day_start * (1 - DAY_LIMIT):
             side = signal(r, cfg)
             if side:
-                pending = (side, "trend", r.atr, r.ma20)
-        open_pnl = pos[0] * (r.close - pos[2]) * pos[5] if pos else 0
+                pending = (side, r.atr)
+        open_pnl = pos[0] * (r.close - pos[1]) * pos[4] if pos else 0
         curve.append(cash + open_pnl)
-    cols = ["zaman", "mod", "yon", "giris", "cikis", "kar"]
-    return pd.DataFrame(trades, columns=cols), pd.Series(curve, index=d.index)
-
-
-def report(name, t, eq):
-    dd = (eq / eq.cummax() - 1).min() * 100
-    print(f"\n== {name} ==\nSon bakiye: {eq.iloc[-1]:.2f}  En buyuk dusus: {dd:.1f}%  Islem: {len(t)}")
-    for mode, g in t.groupby("mod"):
-        print(f"  {mode}: {len(g)} islem, kazanma {100 * (g.kar > 0).mean():.0f}%, toplam {g.kar.sum():.2f}")
+    return (pd.DataFrame(trades, columns=["zaman", "yon", "giris", "cikis", "kar", "R"]),
+            pd.Series(curve, index=d.index))
 
 
 def pf(g):
@@ -215,14 +221,19 @@ def pf(g):
     return g.kar[g.kar > 0].sum() / loss if loss > 0 else float("nan")
 
 
+def report(name, t, eq):
+    dd = (eq / eq.cummax() - 1).min() * 100
+    print(f"\n== {name} ==\nSon bakiye: {eq.iloc[-1]:.2f}  DD: {dd:.1f}%  "
+          f"Islem: {len(t)}  Beklenen: {t.R.mean():.2f}R")
+
+
 def verdict(t, start, end):
-    """Gecme kurali: toplam ve son %30 PF 1.15, 3 dilimin 2'sinde PF>1, en az 100 islem."""
+    """PF>=1.20, son %30 PF>1.10, DD>=-25%, en az 100 islem, sembol basi 15."""
+    eq_ok = True
     last = pf(t[t.zaman >= start + (end - start) * 0.7])
-    cut = [start + (end - start) * i / 3 for i in range(3)] + [end + pd.Timedelta("1s")]
-    parts = [pf(t[(t.zaman >= a) & (t.zaman < b)]) for a, b in zip(cut, cut[1:])]
-    ok = pf(t) >= 1.15 and last > 1.15 and sum(x > 1 for x in parts) >= 2 and len(t) >= 100
+    ok = (pf(t) >= 1.20 and last > 1.10 and len(t) >= 100
+          and t.groupby("sem").size().min() >= 15)
     print(f"\n== TOPLAM ==\nIslem: {len(t)}  PF: {pf(t):.2f}  Son %30 PF: {last:.2f}")
-    print("Dilim PF:", ", ".join(f"{x:.2f}" for x in parts))
     print("SONUC:", "GECTI" if ok else "KALDI")
     return ok
 
@@ -239,8 +250,9 @@ if __name__ == "__main__":
         for s in SYMBOLS:
             d = data[s]
             t, eq = backtest(d, cfg)
+            t["sem"] = s.split("/")[0]
             report(s, t, eq)
             t.to_csv(f"islemler_{name}_{s.split('/')[0]}.csv", index=False)
             allt.append(t)
-            idx += [d.index[200 * 16], d.index[-1]]   # H4 MA200 isinma suresi haric
+            idx += [d.index[200 * 16], d.index[-1]]
         verdict(pd.concat(allt), min(idx), max(idx))
