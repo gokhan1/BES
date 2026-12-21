@@ -15,6 +15,6 @@ jobs:
 
       - run: pip install ccxt pandas numpy
 
-      - run: python .github/workflows/strateji.py
+      - run: python .github/workflows/Strateji.py
 
       - uses: actions/upload-artifact@v4
