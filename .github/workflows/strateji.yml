@@ -1,15 +1,16 @@
-name: strateji
-
-on:
-  workflow_dispatch:
-
+name: strateji-backtest
+on: workflow_dispatch
 jobs:
   backtest:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
+      - run: pip install ccxt pandas numpy
       - run: python .github/workflows/strateji.py
+      - uses: actions/upload-artifact@v6
+        with:
+          name: islemler
+          path: islemler_*.csv
