@@ -1,5 +1,5 @@
 """
-BES Spot Bot - yesil 15m mum girisi ve yuzde bazli iz suren stop.
+BES Spot Bot - bilesik momentum skoru ile giris ve yuzde bazli iz suren stop.
 
 Pozisyon durumu bes_spot_state.json dosyasinda tutulur.
 """
@@ -303,7 +303,7 @@ def main(send_report=True):
     lines = [
         f"BES SPOT RAPORU - {datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M UTC')}",
         f"Mod: {'DRY-RUN (simulasyon)' if dry_run else 'CANLI'} | "
-        f"Yesil 15m mum girisi | min islem {MIN_TRADE_AMOUNT:g} USDT | "
+        f"Bilesik skor girisi | min islem {MIN_TRADE_AMOUNT:g} USDT | "
         f"50 USDT ustu acik pozisyon limiti %{HIGH_CAPITAL_OPEN_ALLOCATION_PCT * 100:.0f} | "
         f"iz suren stop %{TRAILING_STOP_PCT * 100:.1f}",
     ]
@@ -493,13 +493,13 @@ def main(send_report=True):
                         positions[symbol] = state[symbol]
                         lines.append(
                             f" {symbol}: AL (market, {trade_amount:g} USDT) @ {price:g} | "
-                            "guncel 15m mum yesil"
+                            f"bilesik skor {sig.get('score', 0)} sinyali"
                         )
                 else:
                     lines.append(
                         f" {symbol}: BEKLE @ {price:g} | "
-                        f"15m acilis {sig['open']:g} | "
-                        f"{'yesil' if sig['buy'] else 'kirmizi'} mum"
+                        f"skor {sig.get('score', 0)} | "
+                        f"{sig.get('notes', '')}"
                     )
         except Exception as e:
             lines.append(f" {symbol}: HATA - {e}")
