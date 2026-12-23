@@ -2,6 +2,8 @@
 BES - Bitget long/short bot (BTC, ETH, SOL)
 
 Her calistirmada: sinyal uret -> pozisyon yonet -> durum raporu ver.
+send_report=False ile sadece islem varsa Telegram raporu gonderilir
+(Railway dongu servisi icin).
 """
 import os
 import sys
@@ -17,7 +19,7 @@ GRANULARITY = "5m"
 GRANULARITY_MS = 5 * 60 * 1000
 
 
-def main():
+def main(send_report=True):
     dry_run = os.getenv("BES_DRY_RUN", "1") == "1"
     tg_token = os.getenv("TELEGRAM_BOT_TOKEN")
     tg_chat = os.getenv("TELEGRAM_CHAT_ID")
@@ -86,11 +88,15 @@ def main():
 
     text = build_report(report)
     print(text)
-    if tg_token and tg_chat:
+    actions_present = any(
+        symbol_report.get("actions") for symbol_report in report["symbols"]
+    )
+    if tg_token and tg_chat and (send_report or actions_present):
         try:
             send_telegram(tg_token, tg_chat, text)
         except Exception as e:
             print(f"Telegram hatasi: {e}", file=sys.stderr)
+    return actions_present
 
 
 if __name__ == "__main__":
