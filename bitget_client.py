@@ -74,7 +74,7 @@ class BitgetClient:
             code = data.get("code") if isinstance(data, dict) else "unknown"
             message = data.get("msg", "unknown error") if isinstance(data, dict) else "invalid JSON response"
             hints = {
-                "40006": "Check that the GitHub BITGET_API_KEY secret is the API Key for this same account.",
+                "40006": "Check that the BITGET_API_KEY secret is the API Key for this same account.",
                 "40009": "Bitget rejected the signature; check the matching secret/passphrase and request signing.",
                 "40038": "The runner IP is not allowed by the API key's IP whitelist.",
             }
@@ -307,51 +307,46 @@ class BitgetClient:
             "leverage": str(leverage),
         }, auth=True)
 
-    def get_trailing_orders(self, symbol, category):
-        data = self._request("GET", "/api/v3/trade/unfilled-strategy-orders", {
-            "category": category,
-            "type": "trailing_stop",
-        }, auth=True)
+    def get_strategy_orders(self, symbol, category, strategy_type=None):
+        """Sembolun bekleyen strateji emirleri (tpsl/trigger/trailing_stop ...)."""
+        params = {"category": category}
+        if strategy_type:
+            params["type"] = strategy_type
+        data = self._request(
+            "GET", "/api/v3/trade/unfilled-strategy-orders", params, auth=True
+        )
         if isinstance(data, dict):
             orders = data.get("list") or []
         else:
             orders = data
         if not isinstance(orders, list):
-            raise RuntimeError("Bitget V3 trailing orders returned no order array.")
+            raise RuntimeError("Bitget V3 strategy orders returned no order array.")
         return [
             order for order in orders
             if (
                 isinstance(order, dict)
-                and order.get("type") == "trailing_stop"
                 and order.get("symbol") == symbol
             )
         ]
 
-    def place_trailing_stop(
-        self, symbol, category, side, size, activation_price, trailing_ratio
-    ):
-        """Place a UTA V3 native trailing stop; ratio is a decimal (0.01 = 1%)."""
+    def place_tpsl_order(self, symbol, category, side, size, stop_loss, take_profit):
+        """Borsada kurulu tam pozisyon TP/SL emri (type=tpsl)."""
         if side not in {"buy", "sell"}:
             raise ValueError("side must be 'buy' or 'sell'")
-        if float(size) <= 0 or float(activation_price) <= 0:
-            raise ValueError("size and activation_price must be greater than 0")
-        if not 0 < float(trailing_ratio) < 1:
-            raise ValueError("trailing_ratio must be between 0 and 1")
+        if float(size) <= 0 or float(stop_loss) <= 0 or float(take_profit) <= 0:
+            raise ValueError("size, stop_loss and take_profit must be greater than 0")
 
         body = {
             "category": category,
             "symbol": symbol,
-            "type": "trailing_stop",
+            "type": "tpsl",
             "side": side,
             "qty": str(size),
             "marginMode": "crossed",
-            "trailingStopParams": [{
-                "activationPrice": str(activation_price),
-                "activationType": "market",
-                "trailType": "ratio",
-                "trailVariance": str(trailing_ratio),
-                "preOrderType": "market",
-            }],
+            "slOrderType": "market",
+            "tpOrderType": "market",
+            "stopLoss": str(stop_loss),
+            "takeProfit": str(take_profit),
         }
         settings = self.get_account_settings()
         symbol_configs = settings.get("symbolConfigList") or []
@@ -380,7 +375,27 @@ class BitgetClient:
         if self.dry_run:
             return result
         if not isinstance(result, dict) or not result.get("orderId"):
-            raise RuntimeError("Bitget V3 trailing stop response is missing orderId.")
+            raise RuntimeError("Bitget V3 tpsl order response is missing orderId.")
+        return result
+
+    def modify_tpsl_order(self, order_id, qty, stop_loss=None, take_profit=None):
+        """Borsada kurulu TP/SL emrinin stop/hedef fiyatini guncelle."""
+        if not order_id:
+            raise ValueError("order_id is required")
+        body = {"orderId": str(order_id), "qty": str(qty)}
+        if stop_loss is not None:
+            body["stopLoss"] = str(stop_loss)
+            body["slOrderType"] = "market"
+        if take_profit is not None:
+            body["takeProfit"] = str(take_profit)
+            body["tpOrderType"] = "market"
+        result = self._request(
+            "POST", "/api/v3/trade/modify-strategy-order", body=body, auth=True
+        )
+        if self.dry_run:
+            return result
+        if not isinstance(result, dict) or not result.get("orderId"):
+            raise RuntimeError("Bitget V3 modify strategy order response is missing orderId.")
         return result
 
     def cancel_strategy_order(self, order_id):
