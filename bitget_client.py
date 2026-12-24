@@ -13,6 +13,14 @@ import requests
 BASE_URL = "https://api.bitget.com"
 
 
+def _first_value(mapping, keys):
+    for key in keys:
+        value = mapping.get(key)
+        if value not in (None, ""):
+            return value
+    return 0
+
+
 class BitgetClient:
     def __init__(self, api_key, secret, passphrase, dry_run=False):
         self.api_key = api_key
@@ -222,7 +230,8 @@ class BitgetClient:
             })
         return positions
 
-    def get_today_realized_pnl(self, category, now=None):
+    def get_today_closed_positions(self, category, now=None):
+        """Bugun kapanan futures pozisyonlarini detaylariyla dondurur."""
         now = now or datetime.now(timezone.utc)
         if now.tzinfo is None:
             now = now.replace(tzinfo=timezone.utc)
@@ -232,8 +241,7 @@ class BitgetClient:
         start_ms = int(day_start.timestamp() * 1000)
         end_ms = int(now.timestamp() * 1000)
 
-        net_pnl = 0.0
-        closed_positions = 0
+        closed = []
         seen_position_ids = set()
         cursor = None
         for page in range(100):
@@ -266,8 +274,30 @@ class BitgetClient:
                 value = position.get("netProfit")
                 if value in (None, ""):
                     raise RuntimeError("Bitget V3 history-position entry is missing netProfit.")
-                net_pnl += float(value)
-                closed_positions += 1
+                side = str(position.get("posSide") or "").lower()
+                if side not in {"long", "short"}:
+                    side = ""
+                closed.append({
+                    "symbol": position.get("symbol", ""),
+                    "side": side,
+                    "size": float(position.get("total") or 0),
+                    "open_price": float(
+                        _first_value(
+                            position,
+                            ("openPriceAvg", "openAvgPrice", "openPrice"),
+                        )
+                        or 0
+                    ),
+                    "close_price": float(
+                        _first_value(
+                            position,
+                            ("closePriceAvg", "closeAvgPrice", "closePrice"),
+                        )
+                        or 0
+                    ),
+                    "net_pnl": float(value),
+                    "close_time": updated_ms,
+                })
 
             next_cursor = str(data.get("cursor") or "")
             if not entries or not next_cursor or next_cursor == cursor:
@@ -276,7 +306,14 @@ class BitgetClient:
                 raise RuntimeError("Bitget V3 history-position exceeded the pagination safety limit.")
             cursor = next_cursor
 
-        return {"net_pnl": net_pnl, "closed_positions": closed_positions}
+        return closed
+
+    def get_today_realized_pnl(self, category, now=None):
+        closed = self.get_today_closed_positions(category, now)
+        return {
+            "net_pnl": sum(item["net_pnl"] for item in closed),
+            "closed_positions": len(closed),
+        }
 
     # ---------- spot trading ----------
     def place_spot_order(self, symbol, side, qty):

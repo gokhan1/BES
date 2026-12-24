@@ -1,9 +1,12 @@
 """
 BES - Bitget long/short bot (BTC, ETH, SOL)
 
-Her calistirmada: sinyal uret -> pozisyon yonet -> durum raporu ver.
-send_report=False ile sadece islem varsa Telegram raporu gonderilir
-(Railway dongu servisi icin).
+Her calistirmada: sinyal uret -> pozisyon yonet -> pozisyon raporu ver.
+Rapor sade tutulur: acik pozisyonlar ve bugun kapanan islemler. Bakiye,
+PnL ve analiz detaylari Telegram komutlariyla istenir (/bakiye /pnl /analiz).
+
+send_report=False ile yalnizca gercek emir hareketi (acilis/kapanis)
+olustugunda Telegram raporu gonderilir (Railway dongu servisi icin).
 """
 import os
 import sys
@@ -11,7 +14,11 @@ from datetime import datetime, timezone
 from bitget_client import BitgetClient
 from strategy import analyze, completed_candles
 from trader import manage_symbol
-from report import build_report, parse_spot_avg_costs, send_telegram
+from report import (
+    TRADE_ACTION_PREFIXES,
+    build_position_report,
+    send_telegram,
+)
 
 SYMBOLS = ["BTCUSDT", "ETHUSDT", "SOLUSDT"]
 PRODUCT_TYPE = "USDT-FUTURES"
@@ -60,16 +67,10 @@ def main(send_report=True):
         positions = None
         report["positions_error"] = str(e)
     try:
-        report["realized_pnl_today"] = client.get_today_realized_pnl(PRODUCT_TYPE)
+        report["closed_today"] = client.get_today_closed_positions(PRODUCT_TYPE)
     except Exception as e:
-        report["realized_pnl_error"] = str(e)
-    try:
-        report["spot_avg_costs"] = parse_spot_avg_costs(
-            os.getenv("BES_SPOT_AVG_COSTS", "")
-        )
-    except ValueError as e:
-        report["spot_avg_costs"] = {}
-        report["spot_cost_error"] = str(e)
+        report["closed_today"] = []
+        report["closed_error"] = str(e)
 
     for symbol in SYMBOLS:
         try:
@@ -86,17 +87,19 @@ def main(send_report=True):
         except Exception as e:  # bir sembol hata alirsa digerleri devam etsin
             report["symbols"].append({"symbol": symbol, "error": str(e), "actions": []})
 
-    text = build_report(report)
+    text = build_position_report(report)
     print(text)
-    actions_present = any(
-        symbol_report.get("actions") for symbol_report in report["symbols"]
+    trades_present = any(
+        str(action).startswith(TRADE_ACTION_PREFIXES)
+        for symbol_report in report["symbols"]
+        for action in symbol_report.get("actions", [])
     )
-    if tg_token and tg_chat and (send_report or actions_present):
+    if tg_token and tg_chat and (send_report or trades_present):
         try:
             send_telegram(tg_token, tg_chat, text)
         except Exception as e:
             print(f"Telegram hatasi: {e}", file=sys.stderr)
-    return actions_present
+    return trades_present
 
 
 if __name__ == "__main__":

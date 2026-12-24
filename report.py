@@ -2,8 +2,17 @@
 import json
 
 import requests
+from datetime import datetime, timezone
 
 TELEGRAM_MAX_MESSAGE_LENGTH = 4000
+
+# Gerçek emir hareketi üreten aksiyonlar (rapor/anlık bildirim için).
+TRADE_ACTION_PREFIXES = (
+    "LONG acildi",
+    "SHORT acildi",
+    "LONG kapatildi",
+    "SHORT kapatildi",
+)
 
 
 def _telegram_message_chunks(text):
@@ -44,6 +53,16 @@ def parse_spot_avg_costs(raw):
 
 def _quantity(value):
     return f"{float(value):.10g}"
+
+
+def trade_action_lines(symbols):
+    """Bu turdaki gerçek emir hareketlerini satır listesi olarak döndürür."""
+    lines = []
+    for symbol_report in symbols or []:
+        for action in symbol_report.get("actions", []):
+            if str(action).startswith(TRADE_ACTION_PREFIXES):
+                lines.append(f" {symbol_report.get('symbol', '')}: {action}")
+    return lines
 
 
 def build_report(report):
@@ -132,6 +151,79 @@ def build_report(report):
     return "\n".join(lines)
 
 
+def build_position_report(report):
+    """Sade, islem odakli rapor: acik pozisyonlar ve bugun kapananlar."""
+    positions = report.get("positions") or []
+    closed = report.get("closed_today") or []
+    mode = "DRY-RUN (emir gönderilmedi)" if report.get("dry_run", True) else "CANLI"
+    lines = [
+        f"BES POZISYON RAPORU — {report['time']}",
+        f"Mod: {mode}",
+    ]
+
+    if report.get("positions_error"):
+        lines.append(f"Açık pozisyonlar okunamadı: {report['positions_error']}")
+    if report.get("closed_error"):
+        lines.append(f"Bugünün kapanan işlemleri okunamadı: {report['closed_error']}")
+
+    open_lines = []
+    for position in positions:
+        entry = float(position.get("entry") or 0)
+        mark = float(position.get("mark_price") or 0)
+        pnl = float(position.get("unrealized_pnl") or 0)
+        rate = float(position.get("profit_rate") or 0)
+        emoji = "🟢" if position["side"] == "long" else "🔴"
+        verb = "alındı" if position["side"] == "long" else "satıldı (short)"
+        mark_text = f" | şu an {mark:g}" if mark else ""
+        rate_text = f", %{rate * 100:+.2f}" if rate else ""
+        open_lines.append(
+            f" {emoji} {position['symbol']}: {entry:g} USDT'den {verb}"
+            f"{mark_text} | henüz kapatılmadı, anlık {pnl:+.2f} USDT{rate_text}"
+        )
+
+    closed_lines = []
+    for item in sorted(closed, key=lambda entry: entry.get("close_time") or 0):
+        side = (item.get("side") or "").lower()
+        emoji = "🟢" if side == "long" else "🔴"
+        open_price = float(item.get("open_price") or 0)
+        close_price = float(item.get("close_price") or 0)
+        pnl = float(item.get("net_pnl") or 0)
+        result = "kar" if pnl >= 0 else "zarar"
+        time_text = ""
+        close_time = item.get("close_time")
+        if close_time:
+            time_text = " " + datetime.fromtimestamp(
+                close_time / 1000, timezone.utc
+            ).strftime("%H:%M UTC")
+        open_text = f"{open_price:g}" if open_price else "?"
+        close_text = f"{close_price:g}" if close_price else "?"
+        closed_lines.append(
+            f" {emoji} {item.get('symbol', '')}: {open_text} → {close_text} | "
+            f"{pnl:+.2f} USDT {result}{time_text}"
+        )
+
+    if open_lines:
+        lines.append("Açık pozisyonlar:")
+        lines.extend(open_lines)
+    else:
+        lines.append("Açık futures pozisyonu yok.")
+
+    if closed_lines:
+        lines.append("Bugün kapanan işlemler:")
+        lines.extend(closed_lines)
+        net = sum(float(item.get("net_pnl") or 0) for item in closed)
+        lines.append(f"Bugün kapananlar net: {net:+.2f} USDT ({len(closed)} işlem)")
+
+    action_lines = trade_action_lines(report.get("symbols"))
+    if action_lines:
+        lines.append("Bu turda bot hareketi:")
+        lines.extend(action_lines)
+
+    if not closed_lines and not action_lines:
+        lines.append("Bugün kapanan işlem yok.")
+    return "\n".join(lines)
+
+
 def send_telegram(token, chat_id, text):
     url = f"https://api.telegram.org/bot{token}/sendMessage"
     for chunk in _telegram_message_chunks(text):
@@ -148,9 +240,9 @@ def send_telegram(token, chat_id, text):
             )
 
 
-def get_telegram_updates(token, offset=None):
+def get_telegram_updates(token, offset=None, timeout=0):
     params = {
-        "timeout": 0,
+        "timeout": timeout,
         "allowed_updates": json.dumps(["message"]),
     }
     if offset is not None:
@@ -158,7 +250,7 @@ def get_telegram_updates(token, offset=None):
     response = requests.get(
         f"https://api.telegram.org/bot{token}/getUpdates",
         params=params,
-        timeout=15,
+        timeout=timeout + 15,
     )
     response.raise_for_status()
     result = response.json()
@@ -172,15 +264,19 @@ def get_telegram_updates(token, offset=None):
     return updates
 
 
-def set_telegram_commands(token):
-    commands = [
-        {"command": "help", "description": "Komutlari listeler"},
-        {"command": "status", "description": "Bot durumunu gosterir"},
-        {"command": "balance", "description": "Bakiye bilgisini gosterir"},
-        {"command": "positions", "description": "Spot pozisyonlarini gosterir"},
-        {"command": "pause", "description": "Yeni alımları durdurur"},
-        {"command": "resume", "description": "Yeni alımları yeniden baslatir"},
-    ]
+SPOT_COMMANDS = [
+    {"command": "help", "description": "Komutlari listeler"},
+    {"command": "status", "description": "Bot durumunu gosterir"},
+    {"command": "balance", "description": "Bakiye bilgisini gosterir"},
+    {"command": "positions", "description": "Spot pozisyonlarini gosterir"},
+    {"command": "pause", "description": "Yeni alımları durdurur"},
+    {"command": "resume", "description": "Yeni alımları yeniden baslatir"},
+]
+
+
+def set_telegram_commands(token, commands=None):
+    if commands is None:
+        commands = SPOT_COMMANDS
     response = requests.post(
         f"https://api.telegram.org/bot{token}/setMyCommands",
         json={"commands": commands, "scope": {"type": "all_private_chats"}},
