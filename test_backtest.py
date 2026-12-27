@@ -103,6 +103,41 @@ class Tests(unittest.TestCase):
         t,_=simulate({"A":d,"B":other},c,fee=0,slip=0,funding=0)
         self.assertEqual(len(t),1)
 
+    def test_fractional_breadth_scales_to_universe(self):
+        a=sample();a["trend"]=[1,0,0,0];a["trend4_direction"]=1
+        data={"A":a}
+        for k in range(6):
+            d=a.copy();d["trend"]=0;d["trend4_direction"]=1 if k<3 else -1
+            data[str(k)]=d
+        c=Config("fraction",True,2,4,0,0,breadth_fraction=2/3,max_positions=1)
+        t,_=simulate(data,c,fee=0,slip=0,funding=0)
+        self.assertEqual(len(t),0)  # 4 of 7 is below 2/3
+        data["3"]["trend4_direction"]=1
+        t,_=simulate(data,c,fee=0,slip=0,funding=0)
+        self.assertEqual(len(t),1)
+
+    def test_benchmark_regime_filter(self):
+        a=sample();a["trend"]=[1,0,0,0];a["trend4_direction"]=1;a["mom7"]=.02
+        btc=a.copy();btc["trend"]=0;btc["trend4_direction"]=-1;btc["mom7"]=-.02
+        c=Config("btc",True,2,4,0,0,benchmark_filter=True)
+        t,_=simulate({"ALT":a,"BTCUSDT":btc},c,fee=0,slip=0,funding=0)
+        self.assertEqual(len(t),0)
+        btc["trend4_direction"]=1;btc["mom7"]=.01
+        t,_=simulate({"ALT":a,"BTCUSDT":btc},c,fee=0,slip=0,funding=0)
+        self.assertEqual(len(t),1)
+
+    def test_cross_sectional_rank(self):
+        a=sample();a["trend"]=[1,0,0,0];a["mom7"]=.01
+        others={}
+        for k in range(6):
+            d=a.copy();d["trend"]=0;d["mom7"]=.02+k*.01;others[str(k)]=d
+        c=Config("mom_rank",True,2,4,0,0,momentum_rank=True)
+        t,_=simulate({"A":a,**others},c,fee=0,slip=0,funding=0)
+        self.assertEqual(len(t),0)
+        a["mom7"]=.1
+        t,_=simulate({"A":a,**others},c,fee=0,slip=0,funding=0)
+        self.assertEqual(len(t),1)
+
     def test_direction_filter(self):
         d=sample()
         c=Config("short_only",False,1.5,2,0,0,allowed_side=-1)

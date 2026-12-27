@@ -1,4 +1,4 @@
-"""BES 3.2 araştırma adayları: kapanmış mum, trend ve işlem maliyeti filtreleri."""
+"""BES 3.3 araştırma adayları: kapanmış mum, trend ve işlem maliyeti filtreleri."""
 from dataclasses import dataclass
 import pandas as pd
 import numpy as np
@@ -25,6 +25,11 @@ class Config:
     max_positions: int = 2
     chandelier_atr: float = 0.0
     allowed_side: int = 0
+    breadth_fraction: float = 0.0
+    benchmark_filter: bool = False
+    momentum_rank: bool = False
+    volatility_filter: bool = False
+    risk_fraction: float = .005
 
 CONFIGS = (
     Config("referans15m", False, 1.5, 2.5/1.5, 0, 0),
@@ -58,6 +63,17 @@ CONFIGS = (
            level_source="confirmed_level", exit_reentry=True, allowed_side=1),
     Config("v32_teyit_genislik", True, 2.0, 4.0, 3.0, 0, 960, "confirmed_channel", "atr4", 2.0, .4, 32, True, "trend4_direction",
            level_source="confirmed_level", exit_reentry=True, breadth_min=2, max_positions=1),
+    # BES 3.3: parite evreni genişletilir; 2025-04-20 bitişli bağımsız pencere görülmeden sabitlendi.
+    Config("v33_genis_67", True, 2.0, 4.0, 3.0, 0, 960, "confirmed_channel", "atr4", 2.0, .4, 32, True, "trend4_direction",
+           level_source="confirmed_level", exit_reentry=True, breadth_fraction=2/3, max_positions=1),
+    Config("v33_btc_rejim", True, 2.0, 4.0, 3.0, 0, 960, "confirmed_channel", "atr4", 2.0, .4, 32, True, "trend4_direction",
+           level_source="confirmed_level", exit_reentry=True, breadth_fraction=.5, benchmark_filter=True, max_positions=1),
+    Config("v33_momentum_rank", True, 2.0, 4.0, 3.0, 0, 960, "confirmed_channel", "atr4", 2.0, .4, 32, True, "trend4_direction",
+           level_source="confirmed_level", exit_reentry=True, breadth_fraction=.5, momentum_rank=True, max_positions=1),
+    Config("v33_vol_rejim", True, 2.0, 4.0, 3.0, 0, 960, "confirmed_channel", "atr4", 2.0, .4, 32, True, "trend4_direction",
+           level_source="confirmed_level", exit_reentry=True, breadth_fraction=2/3, volatility_filter=True, max_positions=1),
+    Config("v33_dengeli_iki", True, 2.0, 4.0, 3.0, 0, 960, "confirmed_channel", "atr4", 2.0, .4, 32, True, "trend4_direction",
+           level_source="confirmed_level", exit_reentry=True, breadth_fraction=.5, momentum_rank=True, max_positions=2, risk_fraction=.0025),
 )
 
 def ema(x,n):
@@ -206,4 +222,10 @@ def features(d):
     x["squeeze_channel"]=np.select([at_4h&(align(sq_up)==True),at_4h&(align(sq_dn)==True)],[1,-1],default=0)
     x["at_4h"]=at_4h
     x["channel_strength"]=np.maximum(align(up_dist),align(dn_dist)).fillna(0)
+    # 3.3: her parite aynı kapanmış 4h zamanına hizalanır.
+    x["mom7"]=align(h4.close.pct_change(42))
+    rel_atr=a4/h4.close
+    x["vol_ratio7"]=align(rel_atr/rel_atr.shift().rolling(42).median())
+    x["confirmed_strength"]=np.where(x.confirmed_channel==1,(d.close-x.confirmed_level)/x.atr4,
+                             np.where(x.confirmed_channel==-1,(x.confirmed_level-d.close)/x.atr4,0))
     return x

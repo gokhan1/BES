@@ -10,7 +10,8 @@ import pandas as pd
 from market import fetch, BAR
 from strategy import CONFIGS, features
 
-SYMBOLS=("BTCUSDT","ETHUSDT","SOLUSDT")
+CORE_SYMBOLS=("BTCUSDT","ETHUSDT","SOLUSDT")
+WIDE_SYMBOLS=CORE_SYMBOLS+("XRPUSDT","ADAUSDT","LINKUSDT","DOGEUSDT")
 FEE=.0006
 SLIP=.0005
 FUNDING=.0001 # varsayım: her 8 saat, her iki yöne de maliyet
@@ -42,7 +43,7 @@ def simulate(data,cfg,start_cash=1000,fee=FEE,slip=SLIP,funding=FUNDING):
         cash+=gross-out_fee
         trades.append(dict(symbol=s,side="long" if p["side"]==1 else "short",
             entry_time=p["time"],exit_time=t,entry=p["entry"],exit=out,qty=p["qty"],
-            pnl=gross-p["fee"]-out_fee-p["funding"],funding=p["funding"],reason=reason))
+            pnl=gross-p["fee"]-out_fee-p["funding"],gross_pnl=gross,fees=p["fee"]+out_fee,funding=p["funding"],bars_held=i-p["i"]+1,reason=reason))
     names=sorted(data)
     idx=data[names[0]].index
     if any(not data[s].index.equals(idx) for s in names):
@@ -77,7 +78,7 @@ def simulate(data,cfg,start_cash=1000,fee=FEE,slip=SLIP,funding=FUNDING):
             dist=a*cfg.stop_atr
             eq=max(0,value(op))
             gross=sum(op[b]*p["qty"] for b,p in pos.items())
-            qty=min(eq*RISK/(dist+entry*2*(fee+slip)),max(0,GROSS_CAP*eq-gross)/entry)
+            qty=min(eq*cfg.risk_fraction/(dist+entry*2*(fee+slip)),max(0,GROSS_CAP*eq-gross)/entry)
             if not math.isfinite(qty) or qty<=0 or entry-side*dist<=0 or (cfg.target_r>0 and entry+side*dist*cfg.target_r<=0):
                 continue
             entry_fee=entry*qty*fee
@@ -122,7 +123,21 @@ def simulate(data,cfg,start_cash=1000,fee=FEE,slip=SLIP,funding=FUNDING):
             daily_locked=True
         if i==len(idx)-1 or daily_locked:
             continue
-        scan=sorted(rr.items(),key=lambda q:(-getattr(q[1],"channel_strength",0),q[0])) if cfg.breadth_min else rr.items()
+        # Tüm sıralama ve piyasa filtreleri mevcut kapanışla hesaplanır.
+        scan=[(s,r) for s,r in rr.items() if (getattr(r,cfg.setup) if cfg.trend else r.ref)]
+        if (cfg.breadth_min or cfg.breadth_fraction) and scan:
+            if cfg.name.startswith("v33_"):
+                scan.sort(key=lambda q:(-getattr(q[1],"confirmed_strength",0),q[0]))
+            else:
+                scan.sort(key=lambda q:(-getattr(q[1],"channel_strength",0),q[0]))
+        # 7 günlük göreli momentum sıralaması, fiyat seviyesinden bağımsız.
+        # 7 parite için en güçlü/en zayıf %40 (3 parite), 3 parite için 2 parite.
+        if cfg.momentum_rank and scan:
+            mom_values={s:getattr(r,"mom7",np.nan) for s,r in rr.items()}
+            ranked=sorted((s for s,m in mom_values.items() if np.isfinite(m)),key=lambda s:(mom_values[s],s))
+            rank_n=max(1,math.ceil(len(rr)*.4))
+            best_longs=set(ranked[-rank_n:]) if len(ranked)==len(rr) else set()
+            best_shorts=set(ranked[:rank_n]) if len(ranked)==len(rr) else set()
         for s,r in scan:
             signal=getattr(r,cfg.setup) if cfg.trend else r.ref
             a=getattr(r,cfg.atr_source)
@@ -133,12 +148,23 @@ def simulate(data,cfg,start_cash=1000,fee=FEE,slip=SLIP,funding=FUNDING):
             if a*cfg.stop_atr/r.close < cfg.min_cost_ratio*2*(fee+slip):
                 continue
             if cfg.allowed_side and signal!=cfg.allowed_side: continue
-            if cfg.breadth_min and sum(getattr(other,"trend4_direction",0)==signal for other in rr.values())<cfg.breadth_min:
+            breadth_required=max(cfg.breadth_min,math.ceil(cfg.breadth_fraction*len(rr)))
+            if breadth_required and sum(getattr(other,"trend4_direction",0)==signal for other in rr.values())<breadth_required:
                 continue
+            if cfg.benchmark_filter:
+                btc=rr.get("BTCUSDT")
+                if btc is None or getattr(btc,"trend4_direction",0)!=signal or not np.isfinite(getattr(btc,"mom7",np.nan)) or btc.mom7*signal<=0:
+                    continue
+            if cfg.momentum_rank:
+                if not np.isfinite(mom_values[s]) or mom_values[s]*signal<=0 or s not in (best_longs if signal==1 else best_shorts):
+                    continue
+            if cfg.volatility_filter:
+                vr=getattr(r,"vol_ratio7",np.nan)
+                if not np.isfinite(vr) or not .7<=vr<=1.8:continue
             level=getattr(r,cfg.level_source,np.nan) if cfg.level_source else np.nan
             if cfg.exit_reentry and not np.isfinite(level): continue
             pending[s]=(int(signal),a,level)
-    return pd.DataFrame(trades, columns=["symbol","side","entry_time","exit_time","entry","exit","qty","pnl","funding","reason"]),pd.Series(dict(equity),name="equity")
+    return pd.DataFrame(trades, columns=["symbol","side","entry_time","exit_time","entry","exit","qty","pnl","gross_pnl","fees","funding","bars_held","reason"]),pd.Series(dict(equity),name="equity")
 
 def summary(trades,eq,cash):
     wins=trades.loc[trades.pnl>0,"pnl"].sum()
@@ -199,6 +225,7 @@ def main():
     p=argparse.ArgumentParser()
     p.add_argument("--days",type=int,default=90)
     p.add_argument("--cash",type=float,default=1000)
+    p.add_argument("--universe",choices=["core","wide"],default="wide",help="core: 3, wide: 7 parite")
     p.add_argument("--end",help="UTC kapanış tarihi, örn. 2026-11-20")
     p.add_argument("--output",default="results")
     p.add_argument("--cache",default="market_cache")
@@ -207,6 +234,7 @@ def main():
     p.add_argument("--skip-walk-forward",action="store_true",help="İleriye dönük seçim testini atla")
     args=p.parse_args()
     if not 30<=args.days<=180 or args.cash<=0: p.error("En az 30 gün ve pozitif sermaye gerekli.")
+    symbols=CORE_SYMBOLS if args.universe=="core" else WIDE_SYMBOLS
     end=int(pd.Timestamp(args.end,tz="UTC").timestamp()*1000)//BAR*BAR if args.end else int(time.time()*1000)//BAR*BAR
     path=Path(args.output); path.mkdir(exist_ok=True)
     cache=Path(args.cache); cache.mkdir(exist_ok=True)
@@ -218,17 +246,18 @@ def main():
             raw=fetch(s,args.days,end)
             raw.to_csv(f)
         return s,features(raw)
-    with ThreadPoolExecutor(max_workers=3) as pool:
-        data=dict(pool.map(get,SYMBOLS))
+    with ThreadPoolExecutor(max_workers=5) as pool:
+        data=dict(pool.map(get,symbols))
     # İlk 10 gün yalnız ısınma; sonraki veride ilk %70 geliştirme, son %30 dokunulmamış holdout.
-    idx=data[SYMBOLS[0]].index[10*96:]
+    idx=data[symbols[0]].index[10*96:]
     split=idx[int(len(idx)*.7)]
     windows={"development":idx[idx<split],"holdout":idx[idx>=split],"continuous":idx}
-    focus=("referans15m","trend_secici","v31_slow_channel")
-    configs=[cfg for cfg in CONFIGS if (cfg.name in args.candidates if args.candidates else args.all_strategies or cfg.name in focus or cfg.name.startswith("v32_"))]
+    focus=("referans15m","trend_secici","v31_slow_channel","v32_teyit","v32_teyit_genislik")
+    configs=[cfg for cfg in CONFIGS if (cfg.name in args.candidates if args.candidates else args.all_strategies or cfg.name in focus or cfg.name.startswith("v33_"))]
     if not configs: p.error("Geçerli strateji seçilmedi.")
     result=[]
     breakdown=[]
+    exits=[]
     for cfg in configs:
         for regime,mult in (("normal",1),("stress",2)):
             for period,ix in windows.items():
@@ -237,15 +266,21 @@ def main():
                 label=f"{cfg.name}_{regime}_{period}"
                 trades.to_csv(path/f"{label}_trades.csv",index=False)
                 eq.to_csv(path/f"{label}_equity.csv")
-                rec={"strategy":cfg.name,"cost":regime,"period":period,**summary(trades,eq,args.cash)}
+                rec={"strategy":cfg.name,"universe":args.universe,"cost":regime,"period":period,**summary(trades,eq,args.cash)}
                 result.append(rec)
                 for (symbol,side),group in trades.groupby(["symbol","side"]):
                     gain=group.loc[group.pnl>0,"pnl"].sum()
                     loss=-group.loc[group.pnl<0,"pnl"].sum()
                     breakdown.append(dict(strategy=cfg.name,cost=regime,period=period,symbol=symbol,side=side,trades=len(group),net=round(float(group.pnl.sum()),2),pf=round(float(gain/loss),3) if loss else None))
+                for reason,group in trades.groupby("reason"):
+                    exits.append(dict(strategy=cfg.name,universe=args.universe,cost=regime,period=period,reason=reason,trades=len(group),
+                        net=round(float(group.pnl.sum()),2),gross_pnl=round(float(group.gross_pnl.sum()),2),
+                        fees=round(float(group.fees.sum()),2),funding=round(float(group.funding.sum()),2),
+                        avg_bars=round(float(group.bars_held.mean()),1)))
                 print(json.dumps(rec,ensure_ascii=False),flush=True)
     pd.DataFrame(result).to_csv(path/"summary.csv",index=False)
     pd.DataFrame(breakdown,columns=["strategy","cost","period","symbol","side","trades","net","pf"]).to_csv(path/"breakdown.csv",index=False)
+    pd.DataFrame(exits,columns=["strategy","universe","cost","period","reason","trades","net","gross_pnl","fees","funding","avg_bars"]).to_csv(path/"exit_breakdown.csv",index=False)
     assessments=[]
     for cfg in configs:
         def find(cost,period): return next(r for r in result if r["strategy"]==cfg.name and r["cost"]==cost and r["period"]==period)
@@ -256,7 +291,7 @@ def main():
         assessments.append({"strategy":cfg.name,**criteria,"gate":"PASS" if all(criteria.values()) else "FAIL"})
     pd.DataFrame(assessments).to_csv(path/"research_gate.csv",index=False)
     # Android ekranında da okunabilen net sonuç özeti. Ayrı portföylerin neti toplanmaz.
-    print("\n== KÂR / ZARAR | bütün değerlendirme dönemi (USDT) ==",flush=True)
+    print(f"\n== KÂR / ZARAR | {args.universe} ({len(symbols)} parite) | bütün dönem (USDT) ==",flush=True)
     print(f"{'Strateji':23} {'İşlem':>6} {'Net':>10} {'2x maliyet':>12} {'Bakiye':>10} {'PF':>7}  {'Kriter':>7}",flush=True)
     for cfg in configs:
         n=next(r for r in result if r["strategy"]==cfg.name and r["cost"]=="normal" and r["period"]=="continuous")
@@ -270,7 +305,7 @@ def main():
         if len(wf):
             print(json.dumps({"strategy":"walk_forward","period":"forward_only","trades":int(wf.trades.sum()),"start_cash":args.cash,"final_cash":float(wf.final_cash.iloc[-1]),"net":round(float(wf.final_cash.iloc[-1]-args.cash),2),"waiting_windows":int((wf.strategy=="BEKLE").sum())}),flush=True)
     (path/"metadata.json").write_text(json.dumps(dict(start=str(idx[0]),split=str(split),
-        end=str(idx[-1]),symbols=SYMBOLS,fee=FEE,slip=SLIP,funding_assumption=FUNDING,
+        end=str(idx[-1]),symbols=symbols,universe=args.universe,fee=FEE,slip=SLIP,funding_assumption=FUNDING,
         note="Continuous tüm ısınma sonrası dönemi tek portföyde ölçer; development ve holdout ayrı portföylerdir. Holdout seçime göre yeniden ayarlanırsa artık bağımsız değildir; likidasyon, spread, emir defteri, lot adımı modellenmemiştir."),indent=2),encoding="utf-8")
 
 if __name__=="__main__": main()

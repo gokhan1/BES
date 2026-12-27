@@ -1,4 +1,4 @@
-# BES Futures 3.2 — araştırma sürümü
+# BES Futures 3.3 — araştırma sürümü
 
 Bu temiz taslak gerçek emir veya bakiye API'si içermez. Önceki dosyalar archive/pre-futures-rebuild-2026-12-27 dalında tutulur. Railway servisleri
 bu sürümde kullanılmaz. Canlı kullanım için uygunluğu kanıtlanmış değildir.
@@ -6,9 +6,9 @@ bu sürümde kullanılmaz. Canlı kullanım için uygunluğu kanıtlanmış değ
 ## Çalıştırma (Android / GitHub)
 1. BES main dalındaki bu araştırma sürümünü kullan.
 2. Actions → **BES Futures Backtest (no orders)** → Run workflow; ilk uzun deneme için 120–180 gün.
-3. Artifacts → bes-futures-results. ZIP içinde summary.csv, strateji başına işlem/equity CSV, breakdown.csv, research_gate.csv, walk_forward.csv ve metadata.json vardır.
+3. Artifacts → bes-futures-results. ZIP içinde summary.csv, strateji başına işlem/equity CSV, breakdown.csv, exit_breakdown.csv, research_gate.csv, walk_forward.csv ve metadata.json vardır.
 4. GitHub çalışma logunun sonunda KÂR / ZARAR başlığında kesin test bakiyesi, normal ve iki kat maliyet sonucu tek tabloda görünür.
-5. Varsayılan test 3.2 adaylarını, eski referansı, seçici trendi ve 3.1 yavaş kanalı karşılaştırır. Diğer 3.1 adayları komut satırında --all-strategies ile korunmuştur.
+5. Varsayılan test 7 pariteyi (BTC, ETH, SOL, XRP, ADA, LINK, DOGE) ve 3.3 adaylarını önceki temel adaylarla karşılaştırır. Eski 3 parite için --universe core; tüm eski araştırma adayları için --all-strategies. Evren değiştiğinde önceki sonuçlarla doğrudan kıyaslanamaz. Eski v32_teyit_genislik sabit 2 parite teyidi kullanır; v33_genis_67 evrenin üçte ikisine ölçeklenir.
 6. API anahtarı, Bitget hesabı veya Telegram secret gerekmez. 30–180 günlük aralık hedeflenmiştir.
 
 ## Stratejiler
@@ -36,9 +36,17 @@ Momentum yaklaşımı için araştırma: https://www.nber.org/papers/w24877 (aka
 Yeni adaylar ilk 120 günlük farklı veri penceresine bakılmadan belirlendi. Referans sonuçları günlük kilit iyileştirmesi nedeniyle önceki sürümle az farklı olabilir. İlk üç önceki varyantın parametreleri pilot testten önce belirlenmiştir. Aynı test dönemini gördükten sonra parametre seçip yeniden
 test etmek bağımsız doğrulama değildir.
 
+## 3.3 adayları
+- v33_genis_67: teyitli kanal + paritelerin en az üçte ikisinin trend yönü (7 paritede 5), tek pozisyon.
+- v33_btc_rejim: en az yarı evrenin yönü, ayrıca BTC 4h trend ve 7 günlük momentum teyidi.
+- v33_momentum_rank: en az yarı evren, 7 günlük momentumda en güçlü/en zayıf %40; yönle aynı momentum ve tek pozisyon.
+- v33_vol_rejim: üçte iki evren, 4h ATR/fiyat oranı son 7 gün medyanının 0,7–1,8 katı.
+- v33_dengeli_iki: momentum sıralamasıyla en çok iki pozisyon, her birinde %0,25 hedef risk.
+Yeni adaylar 2025-04-20 bitişli veri penceresi görülmeden oluşturuldu. Yeni coinler geçmişte likit olduğu varsayılan araştırma evrenidir; bugünkü listeden geçmişe bakmak seçilim yanlılığına yol açabilir. Herhangi bir paritede eksik veri varsa test çalışmaz, sessizce dışlanmaz.
+
 ## Risk ve test modeli
 - Tek sanal özsermaye, en çok 2 pozisyon ve %100 brüt büyüklük sınırı;
-  pozisyon başına %0,5 hedef risk (gap ve kayma nedeniyle fiilî zarar daha büyük olabilir).
+  pozisyon başına %0,5 hedef risk (dengeli iki adayında %0,25) (gap ve kayma nedeniyle fiilî zarar daha büyük olabilir).
 - Önceki kapanmış mum sinyaliyle sonraki açılış; stop/hedef aynı mumda tetiklenirse stop öncelikli.
 - Yeni trend adaylarında 1h veya 4h ters trend yönünde kapanıştan sonra sonraki açılışta çıkış, ayrıca tekrar giriş bekleme süresi. 3.2 kanal geri dönüş çıkışı yalnızca tamamlanmış 4h kapanışında tetiklenir ve sonraki açılışta çalışır.
 - Stop yalnız lehe taşınır, son mumda açık pozisyonlar kapatılır.
@@ -48,6 +56,7 @@ test etmek bağımsız doğrulama değildir.
 - İlk 10 gün ısınma, kalan ilk %70 geliştirme ve son %30 holdout olarak ayrı portföylerle değerlendirilir. Continuous satırı ısınma sonrası bütün dönemi aynı başlangıç sermayesiyle kesintisiz test eder; ayrı dönemlerin netleri toplanmaz.
 - Eksik mum varsa test başarısız olur; sessizce eksik veriyle çalışmaz.
 - Emir defteri, gerçek spread, likidasyon, geçmiş funding ve sözleşme lot adımları modellenmemiştir.
+- exit_breakdown.csv çıkış nedenlerine göre brüt gerçekleşen fiyat PnL (kayma dahil), komisyon, funding ve net sonucu gösterir.
 - PF (profit factor) net kazanan işlem kârları / net kaybeden işlem zararları; zarar yoksa boş.
 - Araştırma eşiği: geliştirme ve holdout PF ≥1,15, holdout ≥100 işlem; stres holdout PF >1 ve ≥50 işlem. PASS yalnız araştırma kriterini ifade eder.
 - Walk-forward araştırması: Önceki 50 gün normal ve 2 kat maliyette geçme kriterleriyle aday seçilir. Seçim 20 gün boyunca sabit kalır; aday yoksa BEKLE. 20 gün sonunda portföy düzlenir. Bu da gerçek işlem değildir ve tüm geçmiş verinin üzerinden yapılan keşif bağımsız ileri tarih doğrulaması sayılamaz.
