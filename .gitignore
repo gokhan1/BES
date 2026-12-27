@@ -1,4 +1,5 @@
 __pycache__/
 *.pyc
-bes_spot_state.json
-.venv/
+market_cache/
+results/
+.env

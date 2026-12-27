@@ -1,143 +1,88 @@
-"""5 dakikalik hizli trend stratejisi: EMA, RSI, MACD, Bollinger ve hacim."""
-from statistics import mean
+"""BES 3.0 araştırma adayları: kapanmış mum, trend ve işlem maliyeti filtreleri."""
+from dataclasses import dataclass
+import pandas as pd
+import numpy as np
 
+@dataclass(frozen=True)
+class Config:
+    name: str
+    trend: bool
+    stop_atr: float
+    target_r: float
+    min_cost_ratio: float
+    adx_min: float
+    max_bars: int = 48
+    setup: str = "trend"
 
-def ema(values, period):
-    k = 2 / (period + 1)
-    e = mean(values[:period])
-    for v in values[period:]:
-        e = v * k + e * (1 - k)
-    return e
+CONFIGS = (
+    Config("referans15m", False, 1.5, 2.5/1.5, 0, 0),
+    Config("trend", True, 2.0, 2.5, 3.0, 20),
+    Config("trend_secici", True, 2.0, 3.0, 4.0, 25),
+    Config("breakout_1h", True, 1.5, 2.5, 3.0, 20, 96, "breakout"),
+)
 
+def ema(x,n):
+    return x.ewm(span=n, adjust=False, min_periods=n).mean()
 
-def ema_series(values, period):
-    out = []
-    k = 2 / (period + 1)
-    e = mean(values[:period])
-    for i, v in enumerate(values):
-        if i >= period:
-            e = v * k + e * (1 - k)
-        out.append(e)
-    return out
+def rma(x,n):
+    return x.ewm(alpha=1/n, adjust=False, min_periods=n).mean()
 
+def atr(d):
+    pc=d.close.shift()
+    return rma(pd.concat([d.high-d.low,(d.high-pc).abs(),(d.low-pc).abs()],axis=1).max(axis=1),14)
 
-def rsi(closes, period=14):
-    gains, losses = [], []
-    for i in range(1, len(closes)):
-        d = closes[i] - closes[i - 1]
-        gains.append(max(d, 0))
-        losses.append(max(-d, 0))
-    ag = mean(gains[:period])
-    al = mean(losses[:period])
-    for g, l in zip(gains[period:], losses[period:]):
-        ag = (ag * (period - 1) + g) / period
-        al = (al * (period - 1) + l) / period
-    if al == 0:
-        return 100.0
-    return 100 - 100 / (1 + ag / al)
+def adx(d):
+    up,down=d.high.diff(),-d.low.diff()
+    a=atr(d)
+    p=100*rma(up.where((up>down)&(up>0),0),14)/a
+    m=100*rma(down.where((down>up)&(down>0),0),14)/a
+    return rma(100*(p-m).abs()/(p+m).replace(0,np.nan),14)
 
-
-def macd(closes, fast=6, slow=13, signal_period=5):
-    e12 = ema_series(closes, fast)
-    e26 = ema_series(closes, slow)
-    line = [a - b for a, b in zip(e12, e26)]
-    signal = ema_series(line[-100:], signal_period)[-1]
-    hist = line[-1] - signal
-    return line[-1], signal, hist
-
-
-def bollinger(closes, period=20, mult=2):
-    window = closes[-period:]
-    m = mean(window)
-    sd = (sum((x - m) ** 2 for x in window) / period) ** 0.5
-    return m + mult * sd, m, m - mult * sd
-
-
-def atr(candles, period=14):
-    trs = []
-    for i in range(1, len(candles)):
-        h, l, pc = candles[i]["high"], candles[i]["low"], candles[i - 1]["close"]
-        trs.append(max(h - l, abs(h - pc), abs(l - pc)))
-    return mean(trs[-period:])
-
-
-def completed_candles(candles, interval_ms, now_ms):
-    return [
-        candle for candle in candles
-        if candle["ts"] + interval_ms <= now_ms
-    ]
-
-
-def analyze(symbol, candles):
-    closes = [c["close"] for c in candles]
-    last = closes[-1]
-    price = last
-    ema9 = ema(closes, 9)
-    ema21 = ema(closes, 21)
-    ema50 = ema(closes, 50)
-    r = rsi(closes, 7)
-    _, _, m_hist = macd(closes)
-    _, bb_mid, _ = bollinger(closes)
-    a = atr(candles)
-    vol_now = candles[-1]["volume"]
-    vol_avg = mean([c["volume"] for c in candles[-21:-1]])
-
-    # ---- bilesik skor [-1, +1] ----
-    score = 0.0
-    notes = []
-    # 1) Trend (EMA dizilimi) agirlik 0.35
-    if ema9 > ema21 > ema50:
-        score += 0.35
-        notes.append("EMA dizilimi yukseliş (9>21>50)")
-    elif ema9 < ema21 < ema50:
-        score -= 0.35
-        notes.append("EMA dizilimi düşüş (9<21<50)")
-    elif ema9 > ema21:
-        score += 0.15
-        notes.append("EMA9>EMA21 zayif yukseliş")
-    elif ema9 < ema21:
-        score -= 0.15
-        notes.append("EMA9<EMA21 zayif düşüş")
-
-    # 2) MACD momentum agirlik 0.25
-    hist_norm = m_hist / (a * price + 1e-9) * 100
-    score += max(-0.25, min(0.25, hist_norm * 0.05))
-    notes.append(f"MACD hist {m_hist:.4f}")
-
-    # 3) RSI momentum teyidi agirlik 0.15
-    if r >= 55:
-        score += 0.15
-        notes.append(f"RSI {r:.1f} pozitif momentum")
-    elif r <= 45:
-        score -= 0.15
-        notes.append(f"RSI {r:.1f} negatif momentum")
-
-    # 4) Bollinger orta cizgisi trend teyidi agirlik 0.10
-    if price > bb_mid:
-        score += 0.10
-        notes.append("Fiyat Bollinger orta cizgisinin ustunde")
-    elif price < bb_mid:
-        score -= 0.10
-        notes.append("Fiyat Bollinger orta cizgisinin altinda")
-
-    # 5) Hacim teyidi agirlik 0.10
-    if vol_avg > 0 and vol_now > vol_avg * 1.3:
-        score += 0.10 if score > 0 else -0.10
-        notes.append(f"Hacim ortalamanin {vol_now / vol_avg:.1f} kati")
-    score = max(-1.0, min(1.0, score))
-    signal = "hold"
-    if score >= 0.55:
-        signal = "long"
-    elif score <= -0.55:
-        signal = "short"
-    return {
-        "symbol": symbol,
-        "price": round(price, 6),
-        "ema9": round(ema9, 6), "ema21": round(ema21, 6), "ema50": round(ema50, 6),
-        "rsi": round(r, 1),
-        "macd_hist": round(m_hist, 6),
-        "atr": a,
-        "signal": signal,
-        "score": round(score, 2),
-        "notes": "; ".join(notes),
-    }
+def features(d):
+    x=d.copy()
+    x["atr"]=atr(d)
+    e9,e21,e50=[ema(d.close,n) for n in (9,21,50)]
+    macd=ema(d.close,6)-ema(d.close,13)
+    hist=macd-ema(macd,5)
+    delta=d.close.diff()
+    u,v=rma(delta.clip(lower=0),7),rma(-delta.clip(upper=0),7)
+    rsi=(100*u/(u+v).replace(0,np.nan)).fillna(50)
+    mid=d.close.rolling(20).mean()
+    vol=d.volume.shift().rolling(20).mean()
+    score=pd.Series(np.select([(e9>e21)&(e21>e50),(e9<e21)&(e21<e50),
+                               e9>e21,e9<e21],[.35,-.35,.15,-.15],default=0),index=d.index)
+    # Referans: mevcut formül aynen fiyatla çarpılmış ATR kullanıyor.
+    score+=(hist/(x.atr*d.close+1e-9)*5).clip(-.25,.25)
+    score+=np.select([rsi>=55,rsi<=45],[.15,-.15],default=0)
+    score+=np.select([d.close>mid,d.close<mid],[.10,-.10],default=0)
+    score+=np.where(d.volume>1.3*vol,np.where(score>0,.1,-.1),0)
+    x["ref"]=np.select([score>=.55,score<=-.55],[1,-1],default=0)
+    # 1 saat ve 4 saat değerlerini yalnız kapanıştan sonra kullan.
+    def higher(rule,count):
+        grouped=d.resample(rule)
+        h=grouped.agg(dict(open="first",high="max",low="min",close="last",volume="sum"))
+        h=h[grouped.close.count()==count].copy()
+        h.index+=pd.Timedelta(rule)
+        return h
+    h1,h4=higher("1h",4),higher("4h",16)
+    close_time=d.index+pd.Timedelta(minutes=15)
+    def align(s):
+        return pd.Series(s.reindex(close_time,method="ffill").to_numpy(),index=d.index)
+    ht=ema(h4.close,50)
+    h1fast,h1slow=ema(h1.close,20),ema(h1.close,50)
+    trend4=align(np.sign(h4.close-ht).where(ht.notna()))
+    slope4=align(np.sign(ht-ht.shift(3)))
+    trend1=align(np.sign(h1fast-h1slow))
+    x["adx"]=align(adx(h1))
+    bull=(trend4==1)&(slope4==1)&(trend1==1)&(e21>e50)&(d.low<=e21)&(d.close>e21)&(d.close>d.open)&(hist>0)&(rsi.between(45,70))&(d.volume>=vol)
+    bear=(trend4==-1)&(slope4==-1)&(trend1==-1)&(e21<e50)&(d.high>=e21)&(d.close<e21)&(d.close<d.open)&(hist<0)&(rsi.between(30,55))&(d.volume>=vol)
+    x["trend"]=np.select([bull,bear],[1,-1],default=0)
+    # Araştırma eki: 8 saatlik kanal kırılımı ve kapanmış 1h ATR.
+    # Bu aday ilk pilot sonuçları görüldükten sonra eklendi, keşifseldir.
+    x["atr1"]=align(atr(h1))
+    high=d.high.shift().rolling(32).max()
+    low=d.low.shift().rolling(32).min()
+    lb=(d.close>high)&(trend4==1)&(trend1==1)&(slope4==1)&(d.volume>=1.2*vol)&(rsi<85)
+    sb=(d.close<low)&(trend4==-1)&(trend1==-1)&(slope4==-1)&(d.volume>=1.2*vol)&(rsi>15)
+    x["breakout"]=np.select([lb,sb],[1,-1],default=0)
+    return x
