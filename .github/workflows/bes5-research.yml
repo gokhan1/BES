@@ -1,0 +1,34 @@
+name: BES 5.0 Pullback Research (no orders)
+on:
+  workflow_dispatch:
+    inputs:
+      days:
+        description: Historical days
+        default: '26'
+        required: true
+      end:
+        description: UTC end date (exclusive, YYYY-MM-DD)
+        default: '2026-12-27'
+        required: true
+permissions:
+  contents: read
+jobs:
+  research:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r requirements.txt
+      - run: python -m unittest -v test_bes5
+      - name: Public data simulation
+        env:
+          DAYS: ${{ inputs.days }}
+          END: ${{ inputs.end }}
+        run: python bes5.py --days "$DAYS" --end "$END"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bes5-research
+          path: results_v50/
