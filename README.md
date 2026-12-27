@@ -121,3 +121,54 @@ Her sinyalde önceki 24s işlem hacmi vekili, ATR/fiyat ve göreli hacim filtres
   Canlı emir/secret yok; borsada gerçek stop kurulmadı.
 - Eski 3.4 çalıştırması: `python backtest.py --universe wide --days 120`.
   Yeni: `python backtest.py --universe small --days 120 --cash 20`.
+
+## BES 4.0 — rejim kontrollü, maliyet duyarlı momentum (araştırma)
+
+Yeni modül önceki 3.5 kodundan ayrıdır. **Gerçek emir, API anahtarı ve
+borsada canlı stop yoktur.** Çalıştırmak için:
+
+```bash
+python bes4.py --days 27
+```
+
+Bitget'in herkese açık API'si: 1h market, mark ve index fiyat mumları,
+gerçek funding ödemeleri, günlük açık pozisyon (OI), güncel sözleşme
+minimumları ve ilk risk kademesi. OI endpoint'i yalnız 30 günlük kayıt
+döndürdüğü için en çok 27 tam UTC günü; eksik veri varsa test durur.
+70 günlük market mumları ısınma ve yalnız geçmişte bilinen beklenti
+hesabı için kullanılır. Veri penceresi eski 3.5 fiyat tarihleriyle
+çakışır, bağımsız uzun dönem doğrulaması değildir.
+
+Tek araştırma hipotezi:
+- Önceki likit altcoin evreni (BIGTIME, MOVE, HOME, INIT, STRK, CATI, ME),
+  BTC sadece piyasa rejimini belirler. Geçmiş gerçek spread bulunmadığından
+  24 saatlik minimum 1M USDT hacim ve kayma varsayımı kullanılır.
+- Tam kapanmış günlük BTC trendi ve 4 saatlik coinin kendi EMA20/50
+  trendi ile volatilite-normalize 7 günlük momentum aynı yönü gösterir.
+  Yatay/kararsız koşulda bekle. 1 saatlik EMA20 yakınında kapanış teyidi;
+  açılış fiyatı .5 ATR'den çok değişirse giriş yok.
+- Funding maliyetini, mark-index farkını ve günlük OI değişimini
+  kalabalık pozisyon filtresi olarak kullan. OI tek başına yön vermez.
+- Geçmişte aynı yönde koşulların 24 saatlik getirilerini, yalnız sonuç
+  kesinleştikten sonra hesapla; gün bazında ortalama kullan. En az 10
+  gözlenen gün ve tahmini ortalama hareketin tahmini maliyetin iki katından
+  yüksek olması gerekir. Bu tahmin işlem garantisi veya kazanma olasılığı değildir.
+- Başlangıç stopu son 8 saat yapısından dışarıda, 1.5–3 ATR; fiyat koşulu
+  uygun değilse işlem yok. 1R sonrası 2 ATR hareketli stop, trend biterse
+  çıkış, maksimum 24 saat. Stop mark fiyatı ile tetiklenir; fill ve
+  tasfiye fiyatı 1h mumlarından yaklaşık ve kötümser modellenir.
+- Sabit 5x izole kaldıraç simülasyonu; %0.5 hedef risk, minimum miktar
+  aşağı yuvarlama, tek pozisyon, günlük %2 yeni giriş kilidi ve %10
+  toplam düşüş kilidi. Bunlar zarar üst sınırı garantisi değildir.
+  Güncel kademe ve lot, tarihsel kademe/lot yerine yaklaşık uygulanır.
+- Normal ve iki kat maliyet (taker fee, %0.1/yan tahmini kayma,
+  gerçekleşen funding ödemeleri; stres yalnız borç funding'i iki kat).
+  20 USDT uygunluk ve 1000 USDT ölçek referansı aynı %0.5 riskle,
+  kesintisiz 27 gün ve son %30 ayrı test. 1000 USDT yatırım tavsiyesi değildir.
+- `bes4_results/summary.json` ve trade/equity CSV dosyaları. Günlük
+  OI sınırı nedeniyle canlı kullanıma yeterli örneklem yok.
+
+Araştırma kaynakları: [realistic momentum](https://doi.org/10.1093/rapstu/raag011),
+[basis](https://doi.org/10.1002/fut.22425),
+[cost-aware execution](https://arxiv.org/abs/2606.00060),
+[Bitget funding/OI API](https://www.bitget.com/docs/catalog/market/derivatives).
