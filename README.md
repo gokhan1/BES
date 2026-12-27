@@ -1,4 +1,4 @@
-# BES Futures 3.1 — araştırma sürümü
+# BES Futures 3.2 — araştırma sürümü
 
 Bu temiz taslak gerçek emir veya bakiye API'si içermez. Önceki dosyalar archive/pre-futures-rebuild-2026-12-27 dalında tutulur. Railway servisleri
 bu sürümde kullanılmaz. Canlı kullanım için uygunluğu kanıtlanmış değildir.
@@ -7,7 +7,9 @@ bu sürümde kullanılmaz. Canlı kullanım için uygunluğu kanıtlanmış değ
 1. BES main dalındaki bu araştırma sürümünü kullan.
 2. Actions → **BES Futures Backtest (no orders)** → Run workflow; ilk uzun deneme için 120–180 gün.
 3. Artifacts → bes-futures-results. ZIP içinde summary.csv, strateji başına işlem/equity CSV, breakdown.csv, research_gate.csv, walk_forward.csv ve metadata.json vardır.
-4. API anahtarı, Bitget hesabı veya Telegram secret gerekmez. 30–180 günlük aralık hedeflenmiştir.
+4. GitHub çalışma logunun sonunda KÂR / ZARAR başlığında kesin test bakiyesi, normal ve iki kat maliyet sonucu tek tabloda görünür.
+5. Varsayılan test 3.2 adaylarını, eski referansı, seçici trendi ve 3.1 yavaş kanalı karşılaştırır. Diğer 3.1 adayları komut satırında --all-strategies ile korunmuştur.
+6. API anahtarı, Bitget hesabı veya Telegram secret gerekmez. 30–180 günlük aralık hedeflenmiştir.
 
 ## Stratejiler
 - referans15m: Mevcut BES 5m skorunun 15m mumlara uyarlaması; orijinal canlı yürütmenin birebir backtest'i değildir.
@@ -20,7 +22,16 @@ bu sürümde kullanılmaz. Canlı kullanım için uygunluğu kanıtlanmış değ
 - v31_range_reject: yatay rejimde 6 saatlik kanal dışından dönüş.
 - v31_slow_channel: kapanmış 4h mumunda 3 günlük kanal, 4h ATR.
 - v31_slow_momentum: kapanmış 4h mumunda 7 günlük momentum ve 4h EMA20/50, 4h ATR.
-Son iki aday ilk 120 günlük araştırma sonuçlarından sonra, ikinci ayrı 120 günlük veri görünmeden tanımlandı. Hipotezler: daha az işlem ve daha düşük maliyet baskısı; kârlılık garantisi yok.
+Son iki 3.1 adayı ilk 120 günlük araştırma sonuçlarından sonra, ikinci ayrı 120 günlük veri görünmeden tanımlandı.
+- v32_kalite: kanal dışına ATR ile ölçülen anlamlı kırılım, mum kapanış konumu ve hacim teyidi; başarısız kırılımda kanal seviyesine göre çıkış.
+- v32_teyit: önceki 4h kırılımından sonra seviyenin dışında ikinci 4h kapanışı; kanal içine belirgin geri dönüşte çıkış.
+- v32_genislik: üç paritenin en az ikisi 4h trend yönünde olduğunda giriş; tek açık pozisyon, aynı kapanıştaki adaylar güç sırasına göre.
+- v32_chandelier: sabit hedef yerine ilk 4h ATR'ye bağlı iz süren stop; 1R sonrası etkin.
+- v32_sikisma: önceki 4h ATR/fiyat oranı sıkışması ve hacim teyidiyle kanal kırılımı; kanal içine geri dönüşte çıkış.
+İlk beş 3.2 adayı 2025-12-20 bitişli yeni tarih penceresi görülmeden önce sabitlendi.
+- v32_teyit_short / v32_teyit_long: iki kapanış teyidinin yön ayrımı; keşif amaçlı, mevcut sonuçlarda kârlı yönün gelecekte de kazanacağı varsayılmaz.
+- v32_teyit_genislik: ikinci kapanış teyidi + piyasa genişliği, tek pozisyon.
+Son üç aday ilk 3.2 sonuçları incelendikten sonra, 2025-08-20 bitişli ayrı veri penceresi görülmeden oluşturuldu. 3.1 test dönemleri artık geliştirme verisidir. Hipotezler: daha az işlem ve daha düşük maliyet baskısı; kârlılık garantisi yok.
 Momentum yaklaşımı için araştırma: https://www.nber.org/papers/w24877 (akademik ampirik bulgu; bu botun parametrelerini veya kârlılığını doğrulamaz).
 Yeni adaylar ilk 120 günlük farklı veri penceresine bakılmadan belirlendi. Referans sonuçları günlük kilit iyileştirmesi nedeniyle önceki sürümle az farklı olabilir. İlk üç önceki varyantın parametreleri pilot testten önce belirlenmiştir. Aynı test dönemini gördükten sonra parametre seçip yeniden
 test etmek bağımsız doğrulama değildir.
@@ -29,7 +40,7 @@ test etmek bağımsız doğrulama değildir.
 - Tek sanal özsermaye, en çok 2 pozisyon ve %100 brüt büyüklük sınırı;
   pozisyon başına %0,5 hedef risk (gap ve kayma nedeniyle fiilî zarar daha büyük olabilir).
 - Önceki kapanmış mum sinyaliyle sonraki açılış; stop/hedef aynı mumda tetiklenirse stop öncelikli.
-- Yeni trend adaylarında ters 1h yön kapanıştan sonra sonraki açılışta çıkış, ayrıca tekrar giriş bekleme süresi.
+- Yeni trend adaylarında 1h veya 4h ters trend yönünde kapanıştan sonra sonraki açılışta çıkış, ayrıca tekrar giriş bekleme süresi. 3.2 kanal geri dönüş çıkışı yalnızca tamamlanmış 4h kapanışında tetiklenir ve sonraki açılışta çalışır.
 - Stop yalnız lehe taşınır, son mumda açık pozisyonlar kapatılır.
 - Her iki yön için taker komisyonu %0,06, kayma %0,05 ve 8 saatte bir %0,01 funding maliyeti varsayılır;
   stres testi bunları 2 kat yapar. Gerçek kişisel ücret veya geçmiş funding verisi değildir.

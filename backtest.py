@@ -23,7 +23,7 @@ def simulate(data,cfg,start_cash=1000,fee=FEE,slip=SLIP,funding=FUNDING):
     cash=start_cash
     pos={}
     pending={}
-    pending_exits=set()
+    pending_exits={}
     last_exit={}
     daily_locked=False
     trades=[]
@@ -63,34 +63,35 @@ def simulate(data,cfg,start_cash=1000,fee=FEE,slip=SLIP,funding=FUNDING):
                 cash-=cost
                 p["funding"]+=cost
         # Önceki kapanışta belirlenen trend dönüşü, sonraki açılışta uygulanır.
-        for s in pending_exits:
+        for s,reason in pending_exits.items():
             if s in pos:
-                close(s,op[s],t,"trend_flip")
+                close(s,op[s],t,reason)
         pending_exits.clear()
         if value(op)<=day_start*(1-DAILY_LOSS):
             daily_locked=True
         # Bir önceki kapanışın sinyali, bu mumun açılışında işlenir.
-        for s,(side,a) in pending.items():
-            if s in pos or len(pos)>=MAX_POS or daily_locked or value(op)<=day_start*(1-DAILY_LOSS) or i-last_exit.get(s,-10**9)<cfg.cooldown_bars:
+        for s,(side,a,level) in pending.items():
+            if s in pos or len(pos)>=min(MAX_POS,cfg.max_positions) or daily_locked or value(op)<=day_start*(1-DAILY_LOSS) or i-last_exit.get(s,-10**9)<cfg.cooldown_bars:
                 continue
             entry=op[s]*(1+side*slip)
             dist=a*cfg.stop_atr
             eq=max(0,value(op))
             gross=sum(op[b]*p["qty"] for b,p in pos.items())
             qty=min(eq*RISK/(dist+entry*2*(fee+slip)),max(0,GROSS_CAP*eq-gross)/entry)
-            if not math.isfinite(qty) or qty<=0 or entry-side*dist<=0 or entry+side*dist*cfg.target_r<=0:
+            if not math.isfinite(qty) or qty<=0 or entry-side*dist<=0 or (cfg.target_r>0 and entry+side*dist*cfg.target_r<=0):
                 continue
             entry_fee=entry*qty*fee
             cash-=entry_fee
             pos[s]=dict(side=side,entry=entry,qty=qty,stop=entry-side*dist,
-                        target=entry+side*dist*cfg.target_r,dist=dist,fee=entry_fee,
+                        target=entry+side*dist*cfg.target_r if cfg.target_r>0 else None,dist=dist,fee=entry_fee,
+                        level=level, atr=a, best=entry,
                         funding=0,time=t,i=i)
         pending={}
         for s,p in list(pos.items()):
             r=rr[s]
             side=p["side"]
             stop_hit=r.low<=p["stop"] if side==1 else r.high>=p["stop"]
-            target_hit=r.high>=p["target"] if side==1 else r.low<=p["target"]
+            target_hit=p["target"] is not None and (r.high>=p["target"] if side==1 else r.low<=p["target"])
             if stop_hit:
                 close(s,min(r.open,p["stop"]) if side==1 else max(r.open,p["stop"]),t,"stop")
             elif target_hit:
@@ -102,19 +103,27 @@ def simulate(data,cfg,start_cash=1000,fee=FEE,slip=SLIP,funding=FUNDING):
             else:
                 # Yeni stop sadece sonraki mumda geçerli, hiçbir zaman geriye gitmez.
                 gain=side*(r.close-p["entry"])
+                if side*(r.close-p["best"])>0:
+                    p["best"]=r.close
                 if gain>=p["dist"]*cfg.trail_start_r:
-                    new=p["entry"]+side*max(p["entry"]*2*(fee+slip),gain*cfg.trail_fraction)
+                    if cfg.chandelier_atr>0:
+                        new=p["best"]-side*cfg.chandelier_atr*p["atr"]
+                    else:
+                        new=p["entry"]+side*max(p["entry"]*2*(fee+slip),gain*cfg.trail_fraction)
                     if side*(r.close-new)>0:
                         p["stop"]=max(p["stop"],new) if side==1 else min(p["stop"],new)
-                if cfg.trend_exit and getattr(r,cfg.exit_source,0)==-side:
-                    pending_exits.add(s)
+                if cfg.exit_reentry and getattr(r,"at_4h",False) and np.isfinite(p["level"]) and side*(r.close-p["level"])<-.15*p["atr"]:
+                    pending_exits[s]="false_breakout"
+                elif cfg.trend_exit and getattr(r,cfg.exit_source,0)==-side:
+                    pending_exits[s]="trend_flip"
         eq=value(cl)
         equity.append((t+pd.Timedelta(minutes=15),eq))
         if eq<=day_start*(1-DAILY_LOSS):
             daily_locked=True
         if i==len(idx)-1 or daily_locked:
             continue
-        for s,r in rr.items():
+        scan=sorted(rr.items(),key=lambda q:(-getattr(q[1],"channel_strength",0),q[0])) if cfg.breadth_min else rr.items()
+        for s,r in scan:
             signal=getattr(r,cfg.setup) if cfg.trend else r.ref
             a=getattr(r,cfg.atr_source)
             if s in pos or i-last_exit.get(s,-10**9)<cfg.cooldown_bars or not signal or not np.isfinite(a) or a<=0:
@@ -123,7 +132,12 @@ def simulate(data,cfg,start_cash=1000,fee=FEE,slip=SLIP,funding=FUNDING):
                 continue
             if a*cfg.stop_atr/r.close < cfg.min_cost_ratio*2*(fee+slip):
                 continue
-            pending[s]=(int(signal),a)
+            if cfg.allowed_side and signal!=cfg.allowed_side: continue
+            if cfg.breadth_min and sum(getattr(other,"trend4_direction",0)==signal for other in rr.values())<cfg.breadth_min:
+                continue
+            level=getattr(r,cfg.level_source,np.nan) if cfg.level_source else np.nan
+            if cfg.exit_reentry and not np.isfinite(level): continue
+            pending[s]=(int(signal),a,level)
     return pd.DataFrame(trades, columns=["symbol","side","entry_time","exit_time","entry","exit","qty","pnl","funding","reason"]),pd.Series(dict(equity),name="equity")
 
 def summary(trades,eq,cash):
@@ -189,6 +203,7 @@ def main():
     p.add_argument("--output",default="results")
     p.add_argument("--cache",default="market_cache")
     p.add_argument("--candidates",nargs="+",help="Yalnızca seçili stratejileri araştır")
+    p.add_argument("--all-strategies",action="store_true",help="Önceki keşif adaylarını da ekle")
     p.add_argument("--skip-walk-forward",action="store_true",help="İleriye dönük seçim testini atla")
     args=p.parse_args()
     if not 30<=args.days<=180 or args.cash<=0: p.error("En az 30 gün ve pozitif sermaye gerekli.")
@@ -209,7 +224,8 @@ def main():
     idx=data[SYMBOLS[0]].index[10*96:]
     split=idx[int(len(idx)*.7)]
     windows={"development":idx[idx<split],"holdout":idx[idx>=split],"continuous":idx}
-    configs=[cfg for cfg in CONFIGS if not args.candidates or cfg.name in args.candidates]
+    focus=("referans15m","trend_secici","v31_slow_channel")
+    configs=[cfg for cfg in CONFIGS if (cfg.name in args.candidates if args.candidates else args.all_strategies or cfg.name in focus or cfg.name.startswith("v32_"))]
     if not configs: p.error("Geçerli strateji seçilmedi.")
     result=[]
     breakdown=[]
@@ -239,6 +255,15 @@ def main():
                   "stress_sample":stress["trades"]>=50}
         assessments.append({"strategy":cfg.name,**criteria,"gate":"PASS" if all(criteria.values()) else "FAIL"})
     pd.DataFrame(assessments).to_csv(path/"research_gate.csv",index=False)
+    # Android ekranında da okunabilen net sonuç özeti. Ayrı portföylerin neti toplanmaz.
+    print("\n== KÂR / ZARAR | bütün değerlendirme dönemi (USDT) ==",flush=True)
+    print(f"{'Strateji':23} {'İşlem':>6} {'Net':>10} {'2x maliyet':>12} {'Bakiye':>10} {'PF':>7}  {'Kriter':>7}",flush=True)
+    for cfg in configs:
+        n=next(r for r in result if r["strategy"]==cfg.name and r["cost"]=="normal" and r["period"]=="continuous")
+        st=next(r for r in result if r["strategy"]==cfg.name and r["cost"]=="stress" and r["period"]=="continuous")
+        gate=next(r["gate"] for r in assessments if r["strategy"]==cfg.name)
+        pf="-" if n["pf"] is None else f'{n["pf"]:.3f}'
+        print(f'{cfg.name:23} {n["trades"]:6d} {n["net"]:+10.2f} {st["net"]:+12.2f} {n["final_cash"]:10.2f} {pf:>7}  {gate:>7}',flush=True)
     if not args.skip_walk_forward:
         wf=walk_forward({s:x.loc[idx] for s,x in data.items()},configs,args.cash)
         wf.to_csv(path/"walk_forward.csv",index=False)

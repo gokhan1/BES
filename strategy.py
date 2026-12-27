@@ -1,4 +1,4 @@
-"""BES 3.1 araştırma adayları: kapanmış mum, trend ve işlem maliyeti filtreleri."""
+"""BES 3.2 araştırma adayları: kapanmış mum, trend ve işlem maliyeti filtreleri."""
 from dataclasses import dataclass
 import pandas as pd
 import numpy as np
@@ -19,6 +19,12 @@ class Config:
     cooldown_bars: int = 0
     trend_exit: bool = False
     exit_source: str = "trend_direction"
+    level_source: str = ""
+    exit_reentry: bool = False
+    breadth_min: int = 0
+    max_positions: int = 2
+    chandelier_atr: float = 0.0
+    allowed_side: int = 0
 
 CONFIGS = (
     Config("referans15m", False, 1.5, 2.5/1.5, 0, 0),
@@ -33,6 +39,25 @@ CONFIGS = (
     # Daha yavaş hipotezler: ilk 120 günlük sonuçlardan sonra, ikinci ayrı veri penceresi görülmeden tanımlandı.
     Config("v31_slow_channel", True, 2.0, 4.0, 3.0, 0, 960, "slow_channel", "atr4", 2.0, .4, 32, True, "trend4_direction"),
     Config("v31_slow_momentum", True, 2.0, 4.0, 3.0, 0, 960, "slow_momentum", "atr4", 2.0, .4, 32, True, "trend4_direction"),
+    # 3.2 hipotezleri: daha önce gözlenmeyen 2025 penceresi açılmadan belirlendi.
+    Config("v32_kalite", True, 2.0, 4.0, 3.0, 0, 960, "quality_channel", "atr4", 2.0, .4, 32, True, "trend4_direction",
+           level_source="quality_level", exit_reentry=True),
+    Config("v32_teyit", True, 2.0, 4.0, 3.0, 0, 960, "confirmed_channel", "atr4", 2.0, .4, 32, True, "trend4_direction",
+           level_source="confirmed_level", exit_reentry=True),
+    Config("v32_genislik", True, 2.0, 4.0, 3.0, 0, 960, "slow_channel", "atr4", 2.0, .4, 32, True, "trend4_direction",
+           level_source="channel_level", breadth_min=2, max_positions=1),
+    Config("v32_chandelier", True, 2.0, 0.0, 3.0, 0, 960, "slow_channel", "atr4", 1.0, .4, 32, True, "trend4_direction",
+           level_source="channel_level", chandelier_atr=3.0),
+    Config("v32_sikisma", True, 2.0, 4.0, 3.0, 0, 960, "squeeze_channel", "atr4", 2.0, .4, 32, True, "trend4_direction",
+           level_source="channel_level", exit_reentry=True),
+    # Yön ayrımı ve bileşik risk filtresi önceki 3.2 sonuçları görüldükten sonra keşif amaçlı eklendi.
+    # 2025-08-20 bitişli ayrı veri penceresi bu hipotezleri yazarken görülmedi.
+    Config("v32_teyit_short", True, 2.0, 4.0, 3.0, 0, 960, "confirmed_channel", "atr4", 2.0, .4, 32, True, "trend4_direction",
+           level_source="confirmed_level", exit_reentry=True, allowed_side=-1),
+    Config("v32_teyit_long", True, 2.0, 4.0, 3.0, 0, 960, "confirmed_channel", "atr4", 2.0, .4, 32, True, "trend4_direction",
+           level_source="confirmed_level", exit_reentry=True, allowed_side=1),
+    Config("v32_teyit_genislik", True, 2.0, 4.0, 3.0, 0, 960, "confirmed_channel", "atr4", 2.0, .4, 32, True, "trend4_direction",
+           level_source="confirmed_level", exit_reentry=True, breadth_min=2, max_positions=1),
 )
 
 def ema(x,n):
@@ -155,4 +180,30 @@ def features(d):
     momentum_up=(mom>0)&(fast4>slow4)&(h4.close>fast4)
     momentum_dn=(mom<0)&(fast4<slow4)&(h4.close<fast4)
     x["slow_momentum"]=np.select([at_4h&(align(momentum_up)==True),at_4h&(align(momentum_dn)==True)],[1,-1],default=0)
+    # 4h kapanışına göre kalite, ikinci kapanış teyidi ve volatilite sıkışması.
+    a4=atr(h4)
+    vol4=h4.volume.shift().rolling(20).mean()
+    rng=(h4.high-h4.low).replace(0,np.nan)
+    close_pos=(h4.close-h4.low)/rng
+    up_dist=(h4.close-h4_high)/a4
+    dn_dist=(h4_low-h4.close)/a4
+    quality_up=chan_up&(up_dist.between(.1,1))&(close_pos>=.65)&(h4.volume>=vol4)
+    quality_dn=chan_dn&(dn_dist.between(.1,1))&(close_pos<=.35)&(h4.volume>=vol4)
+    x["quality_channel"]=np.select([at_4h&(align(quality_up)==True),at_4h&(align(quality_dn)==True)],[1,-1],default=0)
+    x["channel_level"]=np.select([x.slow_channel==1,x.slow_channel==-1],[align(h4_high),align(h4_low)],default=np.nan)
+    x["quality_level"]=np.select([x.quality_channel==1,x.quality_channel==-1],[align(h4_high),align(h4_low)],default=np.nan)
+    # Bir önceki tamamlanmış 4h kırılımından sonra eski kanalın dışında kalan ilk kapanış.
+    old_high=h4_high.shift()
+    old_low=h4_low.shift()
+    cu=chan_up.shift(fill_value=False)&(h4.close>old_high)&(h4.close-old_high<=1.5*a4)&(fast4>slow4)
+    cd=chan_dn.shift(fill_value=False)&(h4.close<old_low)&(old_low-h4.close<=1.5*a4)&(fast4<slow4)
+    x["confirmed_channel"]=np.select([at_4h&(align(cu)==True),at_4h&(align(cd)==True)],[1,-1],default=0)
+    x["confirmed_level"]=np.select([x.confirmed_channel==1,x.confirmed_channel==-1],[align(old_high),align(old_low)],default=np.nan)
+    # Önceki mumun ATR oranı kendi 30 mum ortalamasından düşükken kırılım aranır.
+    contraction=(a4/h4.close).shift()<(.9*(a4/h4.close).shift().rolling(30).median())
+    sq_up=chan_up&contraction&(h4.volume>=vol4)
+    sq_dn=chan_dn&contraction&(h4.volume>=vol4)
+    x["squeeze_channel"]=np.select([at_4h&(align(sq_up)==True),at_4h&(align(sq_dn)==True)],[1,-1],default=0)
+    x["at_4h"]=at_4h
+    x["channel_strength"]=np.maximum(align(up_dist),align(dn_dist)).fillna(0)
     return x

@@ -58,7 +58,7 @@ class Tests(unittest.TestCase):
         self.assertTrue((a.loc[not_hour,["hour_pullback","hour_breakout"]]==0).all().all())
         end=a.index+pd.Timedelta(minutes=15)
         not_four=(end.minute!=0)|(end.hour%4!=0)
-        self.assertTrue((a.loc[not_four,["slow_channel","slow_momentum"]]==0).all().all())
+        self.assertTrue((a.loc[not_four,["slow_channel","slow_momentum","quality_channel","confirmed_channel","squeeze_channel"]]==0).all().all())
 
     def test_trend_reversal_exits_next_open(self):
         d=sample()
@@ -77,6 +77,48 @@ class Tests(unittest.TestCase):
         c=Config("cooldown",False,1.5,2,0,0,cooldown_bars=4)
         t,_=simulate({"A":d},c,fee=0,slip=0,funding=0)
         self.assertEqual(len(t),1)
+
+    def test_false_breakout_exits_next_open(self):
+        d=sample()
+        d.loc[d.index[1:],"low"]=109.0
+        d.loc[d.index[1:],"high"]=111.5
+        d.loc[d.index[1],"close"]=109.5
+        d["trend"]=[1,0,0,0]
+        d["level"]=[110.0]*4
+        d["at_4h"]=[True,True,False,False]
+        c=Config("reentry",True,2.5,4,0,0,level_source="level",exit_reentry=True)
+        t,_=simulate({"A":d},c,fee=0,slip=0,funding=0)
+        self.assertEqual(t.iloc[0].reason,"false_breakout")
+        self.assertEqual(t.iloc[0].exit_time,d.index[2])
+        self.assertEqual(t.iloc[0].exit,d.open.iloc[2])
+
+    def test_breadth_requires_two_aligned(self):
+        d=sample()
+        d["trend"]=[1,0,0,0];d["trend4_direction"]=1
+        other=d.copy();other["trend"]=0;other["trend4_direction"]=-1
+        c=Config("breadth",True,2,4,0,0,breadth_min=2,max_positions=1)
+        t,_=simulate({"A":d,"B":other},c,fee=0,slip=0,funding=0)
+        self.assertEqual(len(t),0)
+        other["trend4_direction"]=1
+        t,_=simulate({"A":d,"B":other},c,fee=0,slip=0,funding=0)
+        self.assertEqual(len(t),1)
+
+    def test_direction_filter(self):
+        d=sample()
+        c=Config("short_only",False,1.5,2,0,0,allowed_side=-1)
+        t,_=simulate({"A":d},c,fee=0,slip=0,funding=0)
+        self.assertEqual(len(t),0)
+        d["ref"]=[-1,0,0,0]
+        t,_=simulate({"A":d},c,fee=0,slip=0,funding=0)
+        self.assertEqual(t.iloc[0].side,"short")
+
+    def test_no_fixed_target_variant(self):
+        d=sample()
+        d.loc[d.index[1:],"low"]=109.9
+        d.loc[d.index[1:],"high"]=111.5
+        c=Config("no_target",False,2.5,0,0,0,chandelier_atr=3)
+        t,_=simulate({"A":d},c,fee=0,slip=0,funding=0)
+        self.assertEqual(t.iloc[0].reason,"end")
 
     def test_walk_forward_waits_without_evidence(self):
         idx=pd.date_range("2025-01-01",periods=7*96,freq="15min",tz="UTC")
