@@ -9,7 +9,7 @@ import numpy as np
 import pandas as pd
 from market import fetch, BAR
 from strategy import CONFIGS, features
-from leverage_research import LeveragePolicy, liquidation_price, MARK_BUFFER
+from leverage_research import LeveragePolicy, liquidation_price, MARK_BUFFER, FUND_INTERVAL
 
 CORE_SYMBOLS=("BTCUSDT","ETHUSDT","SOLUSDT")
 WIDE_SYMBOLS=CORE_SYMBOLS+("XRPUSDT","ADAUSDT","LINKUSDT","DOGEUSDT")
@@ -59,8 +59,9 @@ def simulate(data,cfg,start_cash=1000,fee=FEE,slip=SLIP,funding=FUNDING,policy=N
             day,day_start=t.date(),eq_open
             daily_locked=False
         # Önce var olan pozisyonların periyodik funding maliyeti.
-        if t.minute==0 and t.hour%8==0:
+        if t.minute==0:
             for s,p in pos.items():
+                if t.hour%FUND_INTERVAL.get(s,8)!=0: continue
                 cost=op[s]*p["qty"]*funding
                 cash-=cost
                 p["funding"]+=cost
@@ -81,11 +82,24 @@ def simulate(data,cfg,start_cash=1000,fee=FEE,slip=SLIP,funding=FUNDING,policy=N
         if value(op)<=day_start*(1-DAILY_LOSS):
             daily_locked=True
         # Bir önceki kapanışın sinyali, bu mumun açılışında işlenir.
-        for s,(side,a,level,requested) in pending.items():
+        for s,(side,a,level,requested,anchor,target_anchor,signal_close) in pending.items():
             if s in pos or len(pos)>=min(MAX_POS,cfg.max_positions) or daily_locked or value(op)<=day_start*(1-DAILY_LOSS) or i-last_exit.get(s,-10**9)<cfg.cooldown_bars:
                 continue
             entry=op[s]*(1+side*slip)
             dist=a*cfg.stop_atr
+            target_r=cfg.target_r
+            if cfg.stop_source:
+                # Swing seviyesi önceki mumda belirlenmiştir. Açılışta
+                # stopun yanlış tarafındaki veya uzaklaşan girişleri atla.
+                if abs(entry-signal_close)>.5*a or not np.isfinite(anchor): continue
+                structural=side*(entry-anchor)
+                if structural<=0: continue
+                dist=max(a,structural)
+                if dist>cfg.max_stop_atr*a or dist/entry<cfg.min_cost_ratio*2*(fee+slip):continue
+            if cfg.target_source:
+                if not np.isfinite(target_anchor):continue
+                target_r=min(cfg.target_r,side*(target_anchor-entry)/dist)
+                if target_r<1.5:continue
             eq=max(0,value(op))
             gross=sum(op[b]*p["qty"] for b,p in pos.items())
             qty=min(eq*cfg.risk_fraction/(dist+entry*2*(fee+slip)),max(0,GROSS_CAP*eq-gross)/entry)
@@ -93,15 +107,15 @@ def simulate(data,cfg,start_cash=1000,fee=FEE,slip=SLIP,funding=FUNDING,policy=N
             margin=entry*qty
             if policy:
                 used=sum(p["margin"]+p["entry"]*p["qty"]*fee for p in pos.values())
-                plan=policy.plan(s,side,entry,dist,eq,used,requested,fee,slip,funding)
+                plan=policy.plan(s,side,entry,dist,eq,used,requested,fee,slip,funding,cfg.max_bars)
                 if plan is None: continue
                 qty,lev,margin=plan
-            if not math.isfinite(qty) or qty<=0 or entry-side*dist<=0 or (cfg.target_r>0 and entry+side*dist*cfg.target_r<=0):
+            if not math.isfinite(qty) or qty<=0 or entry-side*dist<=0 or (target_r>0 and entry+side*dist*target_r<=0):
                 continue
             entry_fee=entry*qty*fee
             cash-=entry_fee
             pos[s]=dict(side=side,entry=entry,qty=qty,stop=entry-side*dist,
-                        target=entry+side*dist*cfg.target_r if cfg.target_r>0 else None,dist=dist,fee=entry_fee,
+                        target=entry+side*dist*target_r if target_r>0 else None,dist=dist,fee=entry_fee,
                         level=level, atr=a, best=entry,
                         funding=0,time=t,i=i,leverage=lev,margin=margin,requested_leverage=requested)
         pending={}
@@ -156,6 +170,8 @@ def simulate(data,cfg,start_cash=1000,fee=FEE,slip=SLIP,funding=FUNDING,policy=N
                 scan.sort(key=lambda q:(-getattr(q[1],"confirmed_strength",0),q[0]))
             else:
                 scan.sort(key=lambda q:(-getattr(q[1],"channel_strength",0),q[0]))
+        if cfg.name.startswith("v35_"):
+            scan.sort(key=lambda q:(-getattr(q[1],"small_strength",0),q[0]))
         # 7 günlük göreli momentum sıralaması, fiyat seviyesinden bağımsız.
         # 7 parite için en güçlü/en zayıf %40 (3 parite), 3 parite için 2 parite.
         if cfg.momentum_rank and scan:
@@ -171,7 +187,7 @@ def simulate(data,cfg,start_cash=1000,fee=FEE,slip=SLIP,funding=FUNDING,policy=N
                 continue
             if cfg.trend and (not np.isfinite(r.adx) or r.adx<cfg.adx_min):
                 continue
-            if a*cfg.stop_atr/r.close < cfg.min_cost_ratio*2*(fee+slip):
+            if not cfg.stop_source and a*cfg.stop_atr/r.close < cfg.min_cost_ratio*2*(fee+slip):
                 continue
             if cfg.allowed_side and signal!=cfg.allowed_side: continue
             breadth_required=max(cfg.breadth_min,math.ceil(cfg.breadth_fraction*len(rr)))
@@ -189,7 +205,9 @@ def simulate(data,cfg,start_cash=1000,fee=FEE,slip=SLIP,funding=FUNDING,policy=N
                 if not np.isfinite(vr) or not .7<=vr<=1.8:continue
             level=getattr(r,cfg.level_source,np.nan) if cfg.level_source else np.nan
             if cfg.exit_reentry and not np.isfinite(level): continue
-            pending[s]=(int(signal),a,level,policy.signal_leverage(r,signal,rr) if policy else 1)
+            anchor=getattr(r,cfg.stop_source,np.nan) if cfg.stop_source else np.nan
+            target_anchor=getattr(r,cfg.target_source,np.nan) if cfg.target_source else np.nan
+            pending[s]=(int(signal),a,level,policy.signal_leverage(r,signal,rr) if policy else 1,anchor,target_anchor,r.close)
     return pd.DataFrame(trades, columns=["symbol","side","entry_time","exit_time","entry","exit","qty","pnl","gross_pnl","fees","funding","bars_held","reason","leverage","margin","requested_leverage"]),pd.Series(dict(equity),name="equity")
 
 def summary(trades,eq,cash):
@@ -250,8 +268,8 @@ def walk_forward(data, configs, start_cash=1000, train_days=50, step_days=20):
 def main():
     p=argparse.ArgumentParser()
     p.add_argument("--days",type=int,default=90)
-    p.add_argument("--cash",type=float,default=1000)
-    p.add_argument("--universe",choices=["core","wide"],default="wide",help="core: 3, wide: 7 parite")
+    p.add_argument("--cash",type=float,default=None,help="small: 20, eski evrenler: 1000")
+    p.add_argument("--universe",choices=["core","wide","small"],default="small",help="core: 3, wide: 7, small: 7 küçük altcoin")
     p.add_argument("--end",help="UTC kapanış tarihi, örn. 2026-11-20")
     p.add_argument("--output",default="results")
     p.add_argument("--cache",default="market_cache")
@@ -259,7 +277,12 @@ def main():
     p.add_argument("--all-strategies",action="store_true",help="Önceki keşif adaylarını da ekle")
     p.add_argument("--skip-walk-forward",action="store_true",help="İleriye dönük seçim testini atla")
     args=p.parse_args()
+    if args.cash is None: args.cash=20 if args.universe=="small" else 1000
     if not 30<=args.days<=180 or args.cash<=0: p.error("En az 30 gün ve pozitif sermaye gerekli.")
+    if args.universe=="small":
+        from smallcoin_test import run_small
+        run_small(args)
+        return
     symbols=CORE_SYMBOLS if args.universe=="core" else WIDE_SYMBOLS
     end=int(pd.Timestamp(args.end,tz="UTC").timestamp()*1000)//BAR*BAR if args.end else int(time.time()*1000)//BAR*BAR
     path=Path(args.output); path.mkdir(exist_ok=True)

@@ -30,6 +30,9 @@ class Config:
     momentum_rank: bool = False
     volatility_filter: bool = False
     risk_fraction: float = .005
+    stop_source: str = ""
+    max_stop_atr: float = 3.0
+    target_source: str = ""
 
 CONFIGS = (
     Config("referans15m", False, 1.5, 2.5/1.5, 0, 0),

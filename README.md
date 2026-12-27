@@ -1,4 +1,4 @@
-# BES Futures 3.3 — araştırma sürümü
+# BES Futures 3.5 — araştırma sürümü
 
 Bu temiz taslak gerçek emir veya bakiye API'si içermez. Önceki dosyalar archive/pre-futures-rebuild-2026-12-27 dalında tutulur. Railway servisleri
 bu sürümde kullanılmaz. Canlı kullanım için uygunluğu kanıtlanmış değildir.
@@ -8,7 +8,7 @@ bu sürümde kullanılmaz. Canlı kullanım için uygunluğu kanıtlanmış değ
 2. Actions → **BES Futures Backtest (no orders)** → Run workflow; ilk uzun deneme için 120–180 gün.
 3. Artifacts → bes-futures-results. ZIP içinde summary.csv, strateji başına işlem/equity CSV, breakdown.csv, exit_breakdown.csv, research_gate.csv, walk_forward.csv ve metadata.json vardır.
 4. GitHub çalışma logunun sonunda KÂR / ZARAR başlığında kesin test bakiyesi, normal ve iki kat maliyet sonucu tek tabloda görünür.
-5. Varsayılan test 7 pariteyi (BTC, ETH, SOL, XRP, ADA, LINK, DOGE) ve 3.3 adaylarını önceki temel adaylarla karşılaştırır. Eski 3 parite için --universe core; tüm eski araştırma adayları için --all-strategies. Evren değiştiğinde önceki sonuçlarla doğrudan kıyaslanamaz. Eski v32_teyit_genislik sabit 2 parite teyidi kullanır; v33_genis_67 evrenin üçte ikisine ölçeklenir.
+5. 3.5 öncesi geniş evren testi için `--universe wide`: 7 pariteyi (BTC, ETH, SOL, XRP, ADA, LINK, DOGE) ve 3.3 adaylarını önceki temel adaylarla karşılaştırır. Varsayılan artık aşağıdaki küçük-altcoin araştırmasıdır. Eski 3 parite için --universe core; tüm eski araştırma adayları için --all-strategies. Evren değiştiğinde önceki sonuçlarla doğrudan kıyaslanamaz. Eski v32_teyit_genislik sabit 2 parite teyidi kullanır; v33_genis_67 evrenin üçte ikisine ölçeklenir.
 6. API anahtarı, Bitget hesabı veya Telegram secret gerekmez. 30–180 günlük aralık hedeflenmiştir.
 
 ## Stratejiler
@@ -86,3 +86,38 @@ Yerel: `python leverage_test.py --days 120 --cash 20`.
 Gerçek sistemde SL/TP borsa tarafında, pozisyon kapatıcı ve mark-price tetiklemeli
 olarak doğrulanmalıdır. Stop fiyatı garanti değildir. Bu depoda canlı emir
 gönderen kod, API anahtarı veya canlı stop bulunmaz.
+
+
+## BES 3.5 — yeni giriş ve çıkış bölgeleri
+
+Varsayılan GitHub Actions testi, 20 USDT ve 7 farklı altcoin ile çalışır:
+**BIGTIME, MOVE, HOME, INIT, STRK, CATI, ME** (USDT perpetual).
+27.12.2026 tarihli Bitget public ticker verisinde 24s işlem hacimleri 3,29–40,82 milyon USDT,
+anlık alış/satış farkları yaklaşık %0,012–0,109 aralığındaydı.
+Coin birim fiyatı piyasa değeri değildir; daha düşük fiyat kazancı garanti etmez.
+Evren bugünkü hacme göre sabitlendi; geçmiş seçim yanlılığı mümkündür.
+Her sinyalde önceki 24s işlem hacmi vekili, ATR/fiyat ve göreli hacim filtresi vardır.
+
+- **v35_trend_sweep:** 4h/1h yön uyumu, son 3 saatlik destek/direncin
+  aşılması ve mumun tekrar bölge içinde kapanması. Stop iğne dışında.
+- **v35_break_retest:** 8 saatlik kanalın güçlü hacimle kırılması,
+  sonraki 1–4 mumda seviyenin yeniden testi. Stop seviyenin dışında.
+- **v35_range_reject:** ADX düşükken 6 saatlik kanal kenarındaki dönüş.
+  Hedef en çok 2R ve kanal ortası; 1,5R elde edilemiyorsa işlem yok.
+- Önceki v33_momentum_rank aynı paritelerde kontrol grubu.
+- Önceki kapanıştan sonra giriş; açılışta fiyat yarım ATR'den fazla uzaklaşırsa,
+  stop yanlış taraftaysa veya yeterli getiri/risk yoksa atlanır.
+  Trend adayları 2,5R hedef, trend dönüşünde çıkış; en çok bir pozisyon.
+  Stop mesafesi 1–3 ATR, trailing stop ve süre çıkışı vardır.
+- 5x ve dinamik 5–25x (HOME en fazla 20x), minimum emir ve lot,
+  %0,5 risk ve ayrıca %2 duyarlılık deneyi. Funding periyodu BIGTIME 1 saat,
+  diğer 6 sözleşme 4 saat (bugünkü sözleşme kuralları).
+- Küçük coinler için daha yüksek kayma varsayımı: %0,10/yan ve %0,06/yan ücret;
+  stres testinde iki katı. Tarihi mark fiyatı, spread ve funding mevcut olmadığı
+  için tahmini tasfiye ve maliyet modeli uygulanır, canlı sonuç garantisi yoktur.
+- `small_summary.csv`, `small_research_gate.csv`, işlem/equity CSV ve
+  `universe_snapshot.csv` sonuçları. İlk 10 gün ısınma, gelişim %70,
+  son %30 ayrı test, tüm dönem kesintisiz; hepsi başlangıçta 20 USDT.
+  Canlı emir/secret yok; borsada gerçek stop kurulmadı.
+- Eski 3.4 çalıştırması: `python backtest.py --universe wide --days 120`.
+  Yeni: `python backtest.py --universe small --days 120 --cash 20`.
