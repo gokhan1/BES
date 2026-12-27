@@ -1,7 +1,7 @@
 import unittest
 import numpy as np
 import pandas as pd
-from backtest import simulate, summary
+from backtest import simulate, summary, walk_forward
 from strategy import Config, features
 
 CFG=Config("unit",False,1.5,2,0,0)
@@ -54,6 +54,39 @@ class Tests(unittest.TestCase):
         d=pd.DataFrame({"open":c,"high":c+.3,"low":c-.3,"close":c,"volume":100+np.arange(len(c))%15},index=idx)
         a=features(d.iloc[:1013]); b=features(d).iloc[:1013]
         pd.testing.assert_frame_equal(a,b)
+        not_hour=(a.index+pd.Timedelta(minutes=15)).minute!=0
+        self.assertTrue((a.loc[not_hour,["hour_pullback","hour_breakout"]]==0).all().all())
+        end=a.index+pd.Timedelta(minutes=15)
+        not_four=(end.minute!=0)|(end.hour%4!=0)
+        self.assertTrue((a.loc[not_four,["slow_channel","slow_momentum"]]==0).all().all())
+
+    def test_trend_reversal_exits_next_open(self):
+        d=sample()
+        d.loc[d.index[1:],"low"]=109.9
+        d.loc[d.index[1:],"high"]=111.5
+        d["trend"]=[1,0,0,0]
+        d["trend_direction"]=[1,-1,-1,-1]
+        c=Config("flip",True,2,3,0,0,trend_exit=True)
+        t,_=simulate({"A":d},c,fee=0,slip=0,funding=0)
+        self.assertEqual(t.iloc[0].reason,"trend_flip")
+        self.assertEqual(t.iloc[0].exit_time,d.index[2])
+        self.assertEqual(t.iloc[0].exit,d.open.iloc[2])
+
+    def test_cooldown_blocks_immediate_reentry(self):
+        d=sample();d["ref"]=[1,1,1,1]
+        c=Config("cooldown",False,1.5,2,0,0,cooldown_bars=4)
+        t,_=simulate({"A":d},c,fee=0,slip=0,funding=0)
+        self.assertEqual(len(t),1)
+
+    def test_walk_forward_waits_without_evidence(self):
+        idx=pd.date_range("2025-01-01",periods=7*96,freq="15min",tz="UTC")
+        d=pd.DataFrame(dict(open=100,high=101,low=99,close=100,atr=1,
+                            ref=0,trend=0,adx=30),index=idx,dtype=float)
+        wf=walk_forward({"A":d},[CFG],1000,train_days=2,step_days=5)
+        self.assertEqual(len(wf),1)
+        self.assertEqual(wf.iloc[0].strategy,"BEKLE")
+        self.assertEqual(wf.iloc[0].final_cash,1000)
+        self.assertLess(wf.iloc[0].train_end,wf.iloc[0].forward_start)
 
     def test_empty_pf(self):
         d=sample();d["ref"]=0

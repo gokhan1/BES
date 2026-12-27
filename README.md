@@ -1,12 +1,12 @@
-# BES Futures 3.0 — araştırma sürümü
+# BES Futures 3.1 — araştırma sürümü
 
 Bu temiz taslak gerçek emir veya bakiye API'si içermez. Önceki dosyalar archive/pre-futures-rebuild-2026-12-27 dalında tutulur. Railway servisleri
 bu sürümde kullanılmaz. Canlı kullanım için uygunluğu kanıtlanmış değildir.
 
 ## Çalıştırma (Android / GitHub)
-1. Yeni bir GitHub dalında veya ayrı test deposunda bu dosyaları yükle.
-2. Actions → **BES Futures Backtest (no orders)** → Run workflow; ilk uzun deneme için 90 gün.
-3. Artifacts → bes-futures-results. ZIP içinde summary.csv, strateji başına işlem/equity CSV, breakdown.csv, research_gate.csv ve metadata.json vardır.
+1. BES main dalındaki bu araştırma sürümünü kullan.
+2. Actions → **BES Futures Backtest (no orders)** → Run workflow; ilk uzun deneme için 120–180 gün.
+3. Artifacts → bes-futures-results. ZIP içinde summary.csv, strateji başına işlem/equity CSV, breakdown.csv, research_gate.csv, walk_forward.csv ve metadata.json vardır.
 4. API anahtarı, Bitget hesabı veya Telegram secret gerekmez. 30–180 günlük aralık hedeflenmiştir.
 
 ## Stratejiler
@@ -14,22 +14,32 @@ bu sürümde kullanılmaz. Canlı kullanım için uygunluğu kanıtlanmış değ
 - trend: 4 saatlik EMA50 trend/eğim + 1 saatlik EMA20/50 ve ADX, 15m EMA21 geri çekilmesi, RSI, MACD, hacim.
 - trend_secici: Daha yüksek ADX ve maliyet eşiği; daha geniş hedef.
 - breakout_1h: 8 saatlik kanal kırılımı, 1 saatlik ATR stopu. İlk pilot sonrası eklenmiştir; keşif adaydır.
-İlk üç varyantın parametreleri pilot testten önce belirlenmiştir. Aynı test dönemini gördükten sonra parametre seçip yeniden
+- v31_retest: daha geniş 15m geri çekilme, 1h ATR stop, 4h/1h trend ve gecikmeli takip.
+- v31_hour_pullback: yalnız kapanmış 1h mumunda EMA20 geri çekilmesi, 4h trend.
+- v31_hour_breakout: kapanmış 1h mumunda 12 saatlik kanal kırılımı.
+- v31_range_reject: yatay rejimde 6 saatlik kanal dışından dönüş.
+- v31_slow_channel: kapanmış 4h mumunda 3 günlük kanal, 4h ATR.
+- v31_slow_momentum: kapanmış 4h mumunda 7 günlük momentum ve 4h EMA20/50, 4h ATR.
+Son iki aday ilk 120 günlük araştırma sonuçlarından sonra, ikinci ayrı 120 günlük veri görünmeden tanımlandı. Hipotezler: daha az işlem ve daha düşük maliyet baskısı; kârlılık garantisi yok.
+Momentum yaklaşımı için araştırma: https://www.nber.org/papers/w24877 (akademik ampirik bulgu; bu botun parametrelerini veya kârlılığını doğrulamaz).
+Yeni adaylar ilk 120 günlük farklı veri penceresine bakılmadan belirlendi. Referans sonuçları günlük kilit iyileştirmesi nedeniyle önceki sürümle az farklı olabilir. İlk üç önceki varyantın parametreleri pilot testten önce belirlenmiştir. Aynı test dönemini gördükten sonra parametre seçip yeniden
 test etmek bağımsız doğrulama değildir.
 
 ## Risk ve test modeli
 - Tek sanal özsermaye, en çok 2 pozisyon ve %100 brüt büyüklük sınırı;
   pozisyon başına %0,5 hedef risk (gap ve kayma nedeniyle fiilî zarar daha büyük olabilir).
 - Önceki kapanmış mum sinyaliyle sonraki açılış; stop/hedef aynı mumda tetiklenirse stop öncelikli.
+- Yeni trend adaylarında ters 1h yön kapanıştan sonra sonraki açılışta çıkış, ayrıca tekrar giriş bekleme süresi.
 - Stop yalnız lehe taşınır, son mumda açık pozisyonlar kapatılır.
 - Her iki yön için taker komisyonu %0,06, kayma %0,05 ve 8 saatte bir %0,01 funding maliyeti varsayılır;
   stres testi bunları 2 kat yapar. Gerçek kişisel ücret veya geçmiş funding verisi değildir.
-- Günlük %2 kayıp eşiği yeni girişleri durdurur; mevcut pozisyonların zararını garantiyle sınırlamaz.
-- İlk 10 gün ısınma, kalan ilk %70 geliştirme ve son %30 holdout olarak ayrı portföylerle değerlendirilir.
+- Günlük %2 kayıp eşiği gün sonuna dek yeni girişleri kalıcı olarak durdurur; mevcut pozisyonların zararını garantiyle sınırlamaz.
+- İlk 10 gün ısınma, kalan ilk %70 geliştirme ve son %30 holdout olarak ayrı portföylerle değerlendirilir. Continuous satırı ısınma sonrası bütün dönemi aynı başlangıç sermayesiyle kesintisiz test eder; ayrı dönemlerin netleri toplanmaz.
 - Eksik mum varsa test başarısız olur; sessizce eksik veriyle çalışmaz.
 - Emir defteri, gerçek spread, likidasyon, geçmiş funding ve sözleşme lot adımları modellenmemiştir.
 - PF (profit factor) net kazanan işlem kârları / net kaybeden işlem zararları; zarar yoksa boş.
 - Araştırma eşiği: geliştirme ve holdout PF ≥1,15, holdout ≥100 işlem; stres holdout PF >1 ve ≥50 işlem. PASS yalnız araştırma kriterini ifade eder.
+- Walk-forward araştırması: Önceki 50 gün normal ve 2 kat maliyette geçme kriterleriyle aday seçilir. Seçim 20 gün boyunca sabit kalır; aday yoksa BEKLE. 20 gün sonunda portföy düzlenir. Bu da gerçek işlem değildir ve tüm geçmiş verinin üzerinden yapılan keşif bağımsız ileri tarih doğrulaması sayılamaz.
 - Kâr garantisi yoktur. Yeterli örneklem, bağımsız yeni veride ve maliyet stresinde doğrulama gerekir.
 
 Bitget veri belgeleri: https://www.bitget.com/docs/catalog/classic-contract-market/classic-contract-market

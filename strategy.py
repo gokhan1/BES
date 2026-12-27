@@ -1,4 +1,4 @@
-"""BES 3.0 araştırma adayları: kapanmış mum, trend ve işlem maliyeti filtreleri."""
+"""BES 3.1 araştırma adayları: kapanmış mum, trend ve işlem maliyeti filtreleri."""
 from dataclasses import dataclass
 import pandas as pd
 import numpy as np
@@ -13,12 +13,26 @@ class Config:
     adx_min: float
     max_bars: int = 48
     setup: str = "trend"
+    atr_source: str = "atr"
+    trail_start_r: float = 1.0
+    trail_fraction: float = .5
+    cooldown_bars: int = 0
+    trend_exit: bool = False
+    exit_source: str = "trend_direction"
 
 CONFIGS = (
     Config("referans15m", False, 1.5, 2.5/1.5, 0, 0),
     Config("trend", True, 2.0, 2.5, 3.0, 20),
     Config("trend_secici", True, 2.0, 3.0, 4.0, 25),
-    Config("breakout_1h", True, 1.5, 2.5, 3.0, 20, 96, "breakout"),
+    Config("breakout_1h", True, 1.5, 2.5, 3.0, 20, 96, "breakout", "atr1"),
+    # Yeni aday parametreleri bağımsız 120 günlük pencereye bakılmadan sabitlendi.
+    Config("v31_retest", True, 1.4, 2.5, 2.5, 20, 144, "retest", "atr1", 1.5, .35, 4, True),
+    Config("v31_hour_pullback", True, 1.6, 2.5, 2.5, 20, 192, "hour_pullback", "atr1", 1.5, .35, 8, True),
+    Config("v31_hour_breakout", True, 1.8, 3.0, 2.5, 20, 288, "hour_breakout", "atr1", 2.0, .4, 8, True),
+    Config("v31_range_reject", True, 1.4, 1.5, 2.5, 0, 48, "range_reject", "atr1", 1.0, .5, 8, False),
+    # Daha yavaş hipotezler: ilk 120 günlük sonuçlardan sonra, ikinci ayrı veri penceresi görülmeden tanımlandı.
+    Config("v31_slow_channel", True, 2.0, 4.0, 3.0, 0, 960, "slow_channel", "atr4", 2.0, .4, 32, True, "trend4_direction"),
+    Config("v31_slow_momentum", True, 2.0, 4.0, 3.0, 0, 960, "slow_momentum", "atr4", 2.0, .4, 32, True, "trend4_direction"),
 )
 
 def ema(x,n):
@@ -85,4 +99,60 @@ def features(d):
     lb=(d.close>high)&(trend4==1)&(trend1==1)&(slope4==1)&(d.volume>=1.2*vol)&(rsi<85)
     sb=(d.close<low)&(trend4==-1)&(trend1==-1)&(slope4==-1)&(d.volume>=1.2*vol)&(rsi>15)
     x["breakout"]=np.select([lb,sb],[1,-1],default=0)
+    # 4h ve 1h yönü tersine dönerse kapanış verisiyle çıkış planlanır.
+    x["regime"]=np.select([(trend4==1)&(trend1==1),(trend4==-1)&(trend1==-1)],[1,-1],default=0)
+    # 15m yeniden test: daha geniş fiyat bandı fakat 1h ATR ile risk.
+    long_regime=(trend4==1)&(slope4==1)&(trend1==1)&(e21>e50)
+    short_regime=(trend4==-1)&(slope4==-1)&(trend1==-1)&(e21<e50)
+    zone=x.atr*.35
+    recent_low=d.low.rolling(3).min()
+    recent_high=d.high.rolling(3).max()
+    up=(long_regime & (recent_low<=e21+zone)&(recent_low>=e50-x.atr)&
+        (d.close>e21)&(d.close>d.high.shift())&(rsi.between(45,75))&(d.volume>=.8*vol))
+    down=(short_regime & (recent_high>=e21-zone)&(recent_high<=e50+x.atr)&
+          (d.close<e21)&(d.close<d.low.shift())&(rsi.between(25,55))&(d.volume>=.8*vol))
+    x["retest"]=np.select([up,down],[1,-1],default=0)
+    # 1h giriş bloğunun sinyali yalnız o saatin son 15m kapanışında verilir.
+    # Güncel tamamlanmış saat göstergesi, daha önce kapanmış 4h değerleriyle birleşir.
+    h1_t=ema(h1.close,20)
+    hv=h1.volume.shift().rolling(20).mean()
+    hzone=atr(h1)*.25
+    h_up=(h1fast>h1slow)&(h1.low<=h1_t+hzone)&(h1.close>h1_t)&(h1.close>h1.open)&(h1.volume>=hv*.8)
+    h_dn=(h1fast<h1slow)&(h1.high>=h1_t-hzone)&(h1.close<h1_t)&(h1.close<h1.open)&(h1.volume>=hv*.8)
+    h_high=h1.high.shift().rolling(12).max()
+    h_low=h1.low.shift().rolling(12).min()
+    b_up=(h1fast>h1slow)&(h1.close>h_high)&(h1.volume>=hv)
+    b_dn=(h1fast<h1slow)&(h1.close<h_low)&(h1.volume>=hv)
+    at_hour=(close_time.minute==0)
+    x["hour_pullback"]=np.select([at_hour&(trend4==1)&(slope4==1)&(align(h_up)==True),
+                                  at_hour&(trend4==-1)&(slope4==-1)&(align(h_dn)==True)],[1,-1],default=0)
+    x["hour_breakout"]=np.select([at_hour&(trend4==1)&(slope4==1)&(align(b_up)==True),
+                                  at_hour&(trend4==-1)&(slope4==-1)&(align(b_dn)==True)],[1,-1],default=0)
+    # Yatay rejim: trend zayıf, geçmiş 6 saatlik kanalın dış ucundan dönüş.
+    # Trend adaylarının tamamlayıcısı, optimizasyon yapılmadı.
+    lo=d.low.shift().rolling(24).min()
+    hi=d.high.shift().rolling(24).max()
+    flat=(x.adx<18)&(abs(align(h4.close-ht))<2*align(atr(h4)))
+    long_range=flat&(d.low<=lo)&(d.close>lo)&(d.close>d.open)&(rsi<45)&(d.volume>=.8*vol)
+    short_range=flat&(d.high>=hi)&(d.close<hi)&(d.close<d.open)&(rsi>55)&(d.volume>=.8*vol)
+    x["range_reject"]=np.select([long_range,short_range],[1,-1],default=0)
+    # 1h yönü dönüşü bir sonraki mumun açılışında uygulanır.
+    x["trend_direction"]=trend1.fillna(0).astype(int)
+    # 4h bazlı trend: 3 günlük kanal ve 7 günlük momentum. Yalnız 4h kapanışında giriş.
+    # Daha seyrek sinyal, uzun elde tutma ve maliyetin stop mesafesine göre küçülmesi hedeflenir.
+    x["atr4"]=align(atr(h4))
+    fast4=ema(h4.close,20)
+    slow4=ema(h4.close,50)
+    x["trend4_direction"]=align(np.sign(fast4-slow4)).fillna(0).astype(int)
+    at_4h=(close_time.minute==0)&(close_time.hour%4==0)
+    h4_high=h4.high.shift().rolling(18).max()
+    h4_low=h4.low.shift().rolling(18).min()
+    chan_up=(h4.close>h4_high)&(fast4>slow4)
+    chan_dn=(h4.close<h4_low)&(fast4<slow4)
+    x["slow_channel"]=np.select([at_4h&(align(chan_up)==True),at_4h&(align(chan_dn)==True)],[1,-1],default=0)
+    mom=h4.close.pct_change(42)
+    # Yalnız momentum ve EMA yönü aynı ise; zayıf trendde işlem yok.
+    momentum_up=(mom>0)&(fast4>slow4)&(h4.close>fast4)
+    momentum_dn=(mom<0)&(fast4<slow4)&(h4.close<fast4)
+    x["slow_momentum"]=np.select([at_4h&(align(momentum_up)==True),at_4h&(align(momentum_dn)==True)],[1,-1],default=0)
     return x

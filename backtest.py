@@ -23,6 +23,9 @@ def simulate(data,cfg,start_cash=1000,fee=FEE,slip=SLIP,funding=FUNDING):
     cash=start_cash
     pos={}
     pending={}
+    pending_exits=set()
+    last_exit={}
+    daily_locked=False
     trades=[]
     equity=[]
     day=None
@@ -32,6 +35,7 @@ def simulate(data,cfg,start_cash=1000,fee=FEE,slip=SLIP,funding=FUNDING):
     def close(s,px,t,reason):
         nonlocal cash
         p=pos.pop(s)
+        last_exit[s]=i
         out=px*(1-p["side"]*slip)
         gross=(out-p["entry"])*p["side"]*p["qty"]
         out_fee=out*p["qty"]*fee
@@ -51,15 +55,23 @@ def simulate(data,cfg,start_cash=1000,fee=FEE,slip=SLIP,funding=FUNDING):
         eq_open=value(op)
         if t.date()!=day:
             day,day_start=t.date(),eq_open
+            daily_locked=False
         # Önce var olan pozisyonların periyodik funding maliyeti.
         if t.minute==0 and t.hour%8==0:
             for s,p in pos.items():
                 cost=op[s]*p["qty"]*funding
                 cash-=cost
                 p["funding"]+=cost
+        # Önceki kapanışta belirlenen trend dönüşü, sonraki açılışta uygulanır.
+        for s in pending_exits:
+            if s in pos:
+                close(s,op[s],t,"trend_flip")
+        pending_exits.clear()
+        if value(op)<=day_start*(1-DAILY_LOSS):
+            daily_locked=True
         # Bir önceki kapanışın sinyali, bu mumun açılışında işlenir.
         for s,(side,a) in pending.items():
-            if s in pos or len(pos)>=MAX_POS or value(op)<=day_start*(1-DAILY_LOSS):
+            if s in pos or len(pos)>=MAX_POS or daily_locked or value(op)<=day_start*(1-DAILY_LOSS) or i-last_exit.get(s,-10**9)<cfg.cooldown_bars:
                 continue
             entry=op[s]*(1+side*slip)
             dist=a*cfg.stop_atr
@@ -90,18 +102,22 @@ def simulate(data,cfg,start_cash=1000,fee=FEE,slip=SLIP,funding=FUNDING):
             else:
                 # Yeni stop sadece sonraki mumda geçerli, hiçbir zaman geriye gitmez.
                 gain=side*(r.close-p["entry"])
-                if gain>=p["dist"]:
-                    new=p["entry"]+side*max(p["entry"]*2*(fee+slip),gain*.5)
+                if gain>=p["dist"]*cfg.trail_start_r:
+                    new=p["entry"]+side*max(p["entry"]*2*(fee+slip),gain*cfg.trail_fraction)
                     if side*(r.close-new)>0:
                         p["stop"]=max(p["stop"],new) if side==1 else min(p["stop"],new)
+                if cfg.trend_exit and getattr(r,cfg.exit_source,0)==-side:
+                    pending_exits.add(s)
         eq=value(cl)
         equity.append((t+pd.Timedelta(minutes=15),eq))
-        if i==len(idx)-1 or eq<=day_start*(1-DAILY_LOSS):
+        if eq<=day_start*(1-DAILY_LOSS):
+            daily_locked=True
+        if i==len(idx)-1 or daily_locked:
             continue
         for s,r in rr.items():
             signal=getattr(r,cfg.setup) if cfg.trend else r.ref
-            a=r.atr1 if cfg.setup=="breakout" else r.atr
-            if s in pos or not signal or not np.isfinite(a) or a<=0:
+            a=getattr(r,cfg.atr_source)
+            if s in pos or i-last_exit.get(s,-10**9)<cfg.cooldown_bars or not signal or not np.isfinite(a) or a<=0:
                 continue
             if cfg.trend and (not np.isfinite(r.adx) or r.adx<cfg.adx_min):
                 continue
@@ -116,10 +132,54 @@ def summary(trades,eq,cash):
     pf=wins/losses if losses else None
     cumulative=pd.concat([pd.Series([cash]),eq.reset_index(drop=True)],ignore_index=True)
     dd=(cumulative/cumulative.cummax()-1).min()
-    return {"trades":len(trades),"net":round(float(eq.iloc[-1]-cash),2),
+    return {"trades":len(trades),"start_cash":round(float(cash),2),"final_cash":round(float(eq.iloc[-1]),2),"net":round(float(eq.iloc[-1]-cash),2),
             "pf":round(float(pf),3) if pf is not None else None,
             "max_dd_pct":round(float(-100*dd),2),
             "win_pct":round(100*(trades.pnl>0).mean(),2) if len(trades) else None}
+
+def walk_forward(data, configs, start_cash=1000, train_days=50, step_days=20):
+    """Geçmiş pencereye göre aday seçer; yeterli kanıt yoksa işlem yapmaz.
+
+    Her seçimin eğitim penceresi ileri pencere başlamadan biter. İzleyen
+    20 günde parametreler değişmez. Dönem sonunda portföy düzlenir.
+    """
+    idx=next(iter(data.values())).index
+    train_n=train_days*96
+    step_n=step_days*96
+    cash=start_cash
+    rows=[]
+    for begin in range(train_n,len(idx),step_n):
+        train_idx=idx[begin-train_n:begin]
+        test_idx=idx[begin:min(begin+step_n,len(idx))]
+        if len(test_idx)<5*96: break
+        train={s:d.loc[train_idx] for s,d in data.items()}
+        scored=[]
+        for cfg in configs:
+            if cfg.name=="referans15m": continue
+            t,e=simulate(train,cfg,start_cash,FEE,SLIP,FUNDING)
+            normal=summary(t,e,start_cash)
+            st,se=simulate(train,cfg,start_cash,2*FEE,2*SLIP,2*FUNDING)
+            stress=summary(st,se,start_cash)
+            # Düşük örneklem, masraf stresi veya negatif getiri adayını ele.
+            if (normal["trades"]>=20 and stress["trades"]>=10 and
+                (normal["pf"] or 0)>=1.15 and (stress["pf"] or 0)>=1.05 and
+                normal["net"]>0 and stress["net"]>0 and normal["max_dd_pct"]<=10):
+                scored.append((min(normal["pf"],stress["pf"]),cfg.name,cfg,normal,stress))
+        before=cash
+        rec=dict(train_start=train_idx[0],train_end=train_idx[-1],
+                 forward_start=test_idx[0],forward_end=test_idx[-1],
+                 start_cash=round(cash,2),qualified=len(scored))
+        if not scored:
+            rec.update(strategy="BEKLE",trades=0,net=0.0,final_cash=round(cash,2))
+        else:
+            _,_,cfg,norm,st=max(scored,key=lambda a:(a[0],a[1]))
+            future={s:d.loc[test_idx] for s,d in data.items()}
+            t,e=simulate(future,cfg,cash,FEE,SLIP,FUNDING)
+            cash=float(e.iloc[-1])
+            rec.update(strategy=cfg.name,trades=len(t),net=round(cash-before,2),
+                       final_cash=round(cash,2),training_pf=norm["pf"],training_stress_pf=st["pf"])
+        rows.append(rec)
+    return pd.DataFrame(rows,columns=["train_start","train_end","forward_start","forward_end","start_cash","qualified","strategy","trades","net","final_cash","training_pf","training_stress_pf"])
 
 def main():
     p=argparse.ArgumentParser()
@@ -128,6 +188,8 @@ def main():
     p.add_argument("--end",help="UTC kapanış tarihi, örn. 2026-11-20")
     p.add_argument("--output",default="results")
     p.add_argument("--cache",default="market_cache")
+    p.add_argument("--candidates",nargs="+",help="Yalnızca seçili stratejileri araştır")
+    p.add_argument("--skip-walk-forward",action="store_true",help="İleriye dönük seçim testini atla")
     args=p.parse_args()
     if not 30<=args.days<=180 or args.cash<=0: p.error("En az 30 gün ve pozitif sermaye gerekli.")
     end=int(pd.Timestamp(args.end,tz="UTC").timestamp()*1000)//BAR*BAR if args.end else int(time.time()*1000)//BAR*BAR
@@ -146,10 +208,12 @@ def main():
     # İlk 10 gün yalnız ısınma; sonraki veride ilk %70 geliştirme, son %30 dokunulmamış holdout.
     idx=data[SYMBOLS[0]].index[10*96:]
     split=idx[int(len(idx)*.7)]
-    windows={"development":idx[idx<split],"holdout":idx[idx>=split]}
+    windows={"development":idx[idx<split],"holdout":idx[idx>=split],"continuous":idx}
+    configs=[cfg for cfg in CONFIGS if not args.candidates or cfg.name in args.candidates]
+    if not configs: p.error("Geçerli strateji seçilmedi.")
     result=[]
     breakdown=[]
-    for cfg in CONFIGS:
+    for cfg in configs:
         for regime,mult in (("normal",1),("stress",2)):
             for period,ix in windows.items():
                 sub={s:x.loc[ix] for s,x in data.items()}
@@ -167,7 +231,7 @@ def main():
     pd.DataFrame(result).to_csv(path/"summary.csv",index=False)
     pd.DataFrame(breakdown,columns=["strategy","cost","period","symbol","side","trades","net","pf"]).to_csv(path/"breakdown.csv",index=False)
     assessments=[]
-    for cfg in CONFIGS:
+    for cfg in configs:
         def find(cost,period): return next(r for r in result if r["strategy"]==cfg.name and r["cost"]==cost and r["period"]==period)
         dev,hold,stress=find("normal","development"),find("normal","holdout"),find("stress","holdout")
         criteria={"dev_pf":(dev["pf"] or 0)>=1.15,"holdout_pf":(hold["pf"] or 0)>=1.15,
@@ -175,8 +239,13 @@ def main():
                   "stress_sample":stress["trades"]>=50}
         assessments.append({"strategy":cfg.name,**criteria,"gate":"PASS" if all(criteria.values()) else "FAIL"})
     pd.DataFrame(assessments).to_csv(path/"research_gate.csv",index=False)
+    if not args.skip_walk_forward:
+        wf=walk_forward({s:x.loc[idx] for s,x in data.items()},configs,args.cash)
+        wf.to_csv(path/"walk_forward.csv",index=False)
+        if len(wf):
+            print(json.dumps({"strategy":"walk_forward","period":"forward_only","trades":int(wf.trades.sum()),"start_cash":args.cash,"final_cash":float(wf.final_cash.iloc[-1]),"net":round(float(wf.final_cash.iloc[-1]-args.cash),2),"waiting_windows":int((wf.strategy=="BEKLE").sum())}),flush=True)
     (path/"metadata.json").write_text(json.dumps(dict(start=str(idx[0]),split=str(split),
         end=str(idx[-1]),symbols=SYMBOLS,fee=FEE,slip=SLIP,funding_assumption=FUNDING,
-        note="Holdout seçime göre yeniden ayarlanırsa artık bağımsız değildir; likidasyon, spread, emir defteri, lot adımı modellenmemiştir."),indent=2),encoding="utf-8")
+        note="Continuous tüm ısınma sonrası dönemi tek portföyde ölçer; development ve holdout ayrı portföylerdir. Holdout seçime göre yeniden ayarlanırsa artık bağımsız değildir; likidasyon, spread, emir defteri, lot adımı modellenmemiştir."),indent=2),encoding="utf-8")
 
 if __name__=="__main__": main()
