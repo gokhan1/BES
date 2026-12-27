@@ -1,0 +1,30 @@
+name: BES 4.0 Regime Research (no orders)
+on:
+  workflow_dispatch:
+    inputs:
+      days:
+        description: 'Historical days (7–27; OI API limit)'
+        default: '27'
+jobs:
+  research:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r requirements.txt
+      - run: python -m unittest -v
+      - name: BES 4.0 research
+        env:
+          DAYS: ${{ inputs.days }}
+        run: python bes4.py --days "$DAYS"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: bes4-results
+          path: bes4_results/
+          if-no-files-found: warn
