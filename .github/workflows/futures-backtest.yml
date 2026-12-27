@@ -1,0 +1,30 @@
+name: BES Futures Backtest (no orders)
+on:
+  workflow_dispatch:
+    inputs:
+      days:
+        description: Historical days (30–180)
+        default: '90'
+jobs:
+  backtest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r requirements.txt
+      - run: python -m unittest -v
+      - name: Backtest
+        env:
+          DAYS: ${{ inputs.days }}
+        run: python backtest.py --days "$DAYS"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: bes-futures-results
+          path: results/
+          if-no-files-found: warn
