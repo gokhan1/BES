@@ -9,6 +9,7 @@ import numpy as np
 import pandas as pd
 from market import fetch, BAR
 from strategy import CONFIGS, features
+from leverage_research import LeveragePolicy, liquidation_price, MARK_BUFFER
 
 CORE_SYMBOLS=("BTCUSDT","ETHUSDT","SOLUSDT")
 WIDE_SYMBOLS=CORE_SYMBOLS+("XRPUSDT","ADAUSDT","LINKUSDT","DOGEUSDT")
@@ -20,7 +21,7 @@ GROSS_CAP=1.0 # brüt açık tutar/özsermaye; kaldıraç kullanılmaz
 DAILY_LOSS=.02
 MAX_POS=2
 
-def simulate(data,cfg,start_cash=1000,fee=FEE,slip=SLIP,funding=FUNDING):
+def simulate(data,cfg,start_cash=1000,fee=FEE,slip=SLIP,funding=FUNDING,policy=None):
     cash=start_cash
     pos={}
     pending={}
@@ -43,7 +44,7 @@ def simulate(data,cfg,start_cash=1000,fee=FEE,slip=SLIP,funding=FUNDING):
         cash+=gross-out_fee
         trades.append(dict(symbol=s,side="long" if p["side"]==1 else "short",
             entry_time=p["time"],exit_time=t,entry=p["entry"],exit=out,qty=p["qty"],
-            pnl=gross-p["fee"]-out_fee-p["funding"],gross_pnl=gross,fees=p["fee"]+out_fee,funding=p["funding"],bars_held=i-p["i"]+1,reason=reason))
+            pnl=gross-p["fee"]-out_fee-p["funding"],gross_pnl=gross,fees=p["fee"]+out_fee,funding=p["funding"],bars_held=i-p["i"]+1,reason=reason,leverage=p.get("leverage",1),margin=p.get("margin",p["entry"]*p["qty"]),requested_leverage=p.get("requested_leverage",1)))
     names=sorted(data)
     idx=data[names[0]].index
     if any(not data[s].index.equals(idx) for s in names):
@@ -63,6 +64,15 @@ def simulate(data,cfg,start_cash=1000,fee=FEE,slip=SLIP,funding=FUNDING):
                 cost=op[s]*p["qty"]*funding
                 cash-=cost
                 p["funding"]+=cost
+        if policy:
+            # Açılışta tasfiye eşiği aşılmışsa planlı çıkıştan önce uygula.
+            for s,p in list(pos.items()):
+                side=p["side"]
+                liq=liquidation_price(p,fee)
+                if (op[s]*(1-MARK_BUFFER)<=liq if side==1 else op[s]*(1+MARK_BUFFER)>=liq):
+                    remain=max(0,p["margin"]-p["funding"])
+                    px=(p["entry"]-side*remain/p["qty"])/(1-side*fee)/(1-side*slip)
+                    close(s,px,t,"liquidation_proxy")
         # Önceki kapanışta belirlenen trend dönüşü, sonraki açılışta uygulanır.
         for s,reason in pending_exits.items():
             if s in pos:
@@ -71,7 +81,7 @@ def simulate(data,cfg,start_cash=1000,fee=FEE,slip=SLIP,funding=FUNDING):
         if value(op)<=day_start*(1-DAILY_LOSS):
             daily_locked=True
         # Bir önceki kapanışın sinyali, bu mumun açılışında işlenir.
-        for s,(side,a,level) in pending.items():
+        for s,(side,a,level,requested) in pending.items():
             if s in pos or len(pos)>=min(MAX_POS,cfg.max_positions) or daily_locked or value(op)<=day_start*(1-DAILY_LOSS) or i-last_exit.get(s,-10**9)<cfg.cooldown_bars:
                 continue
             entry=op[s]*(1+side*slip)
@@ -79,6 +89,13 @@ def simulate(data,cfg,start_cash=1000,fee=FEE,slip=SLIP,funding=FUNDING):
             eq=max(0,value(op))
             gross=sum(op[b]*p["qty"] for b,p in pos.items())
             qty=min(eq*cfg.risk_fraction/(dist+entry*2*(fee+slip)),max(0,GROSS_CAP*eq-gross)/entry)
+            lev=1
+            margin=entry*qty
+            if policy:
+                used=sum(p["margin"]+p["entry"]*p["qty"]*fee for p in pos.values())
+                plan=policy.plan(s,side,entry,dist,eq,used,requested,fee,slip,funding)
+                if plan is None: continue
+                qty,lev,margin=plan
             if not math.isfinite(qty) or qty<=0 or entry-side*dist<=0 or (cfg.target_r>0 and entry+side*dist*cfg.target_r<=0):
                 continue
             entry_fee=entry*qty*fee
@@ -86,14 +103,23 @@ def simulate(data,cfg,start_cash=1000,fee=FEE,slip=SLIP,funding=FUNDING):
             pos[s]=dict(side=side,entry=entry,qty=qty,stop=entry-side*dist,
                         target=entry+side*dist*cfg.target_r if cfg.target_r>0 else None,dist=dist,fee=entry_fee,
                         level=level, atr=a, best=entry,
-                        funding=0,time=t,i=i)
+                        funding=0,time=t,i=i,leverage=lev,margin=margin,requested_leverage=requested)
         pending={}
         for s,p in list(pos.items()):
             r=rr[s]
             side=p["side"]
             stop_hit=r.low<=p["stop"] if side==1 else r.high>=p["stop"]
             target_hit=p["target"] is not None and (r.high>=p["target"] if side==1 else r.low<=p["target"])
-            if stop_hit:
+            # OHLC mark fiyat vekili + ters yön tamponu; aynı mumdaki
+            # sıralama bilinmiyorsa tasfiye önce varsayılır (kötümser).
+            liq=liquidation_price(p,fee) if policy else None
+            liq_hit=policy and (r.low*(1-MARK_BUFFER)<=liq if side==1 else r.high*(1+MARK_BUFFER)>=liq)
+            if liq_hit:
+                # İzole teminatın tamamı kayıp varsayımı; funding iki kez düşülmez.
+                remain=max(0,p["margin"]-p["funding"])
+                px=(p["entry"]-side*remain/p["qty"])/(1-side*fee)/(1-side*slip)
+                close(s,px,t,"liquidation_proxy")
+            elif stop_hit:
                 close(s,min(r.open,p["stop"]) if side==1 else max(r.open,p["stop"]),t,"stop")
             elif target_hit:
                 close(s,p["target"],t,"target")
@@ -163,8 +189,8 @@ def simulate(data,cfg,start_cash=1000,fee=FEE,slip=SLIP,funding=FUNDING):
                 if not np.isfinite(vr) or not .7<=vr<=1.8:continue
             level=getattr(r,cfg.level_source,np.nan) if cfg.level_source else np.nan
             if cfg.exit_reentry and not np.isfinite(level): continue
-            pending[s]=(int(signal),a,level)
-    return pd.DataFrame(trades, columns=["symbol","side","entry_time","exit_time","entry","exit","qty","pnl","gross_pnl","fees","funding","bars_held","reason"]),pd.Series(dict(equity),name="equity")
+            pending[s]=(int(signal),a,level,policy.signal_leverage(r,signal,rr) if policy else 1)
+    return pd.DataFrame(trades, columns=["symbol","side","entry_time","exit_time","entry","exit","qty","pnl","gross_pnl","fees","funding","bars_held","reason","leverage","margin","requested_leverage"]),pd.Series(dict(equity),name="equity")
 
 def summary(trades,eq,cash):
     wins=trades.loc[trades.pnl>0,"pnl"].sum()
@@ -304,6 +330,10 @@ def main():
         wf.to_csv(path/"walk_forward.csv",index=False)
         if len(wf):
             print(json.dumps({"strategy":"walk_forward","period":"forward_only","trades":int(wf.trades.sum()),"start_cash":args.cash,"final_cash":float(wf.final_cash.iloc[-1]),"net":round(float(wf.final_cash.iloc[-1]-args.cash),2),"waiting_windows":int((wf.strategy=="BEKLE").sum())}),flush=True)
+    if args.universe=="wide":
+        from leverage_test import run_comparison
+        print("\n== KALDIRAÇ LABORATUVARI | 20 USDT, EMİR YOK ==",flush=True)
+        run_comparison({s:x.loc[idx] for s,x in data.items()},20,path/"leverage_20")
     (path/"metadata.json").write_text(json.dumps(dict(start=str(idx[0]),split=str(split),
         end=str(idx[-1]),symbols=symbols,universe=args.universe,fee=FEE,slip=SLIP,funding_assumption=FUNDING,
         note="Continuous tüm ısınma sonrası dönemi tek portföyde ölçer; development ve holdout ayrı portföylerdir. Holdout seçime göre yeniden ayarlanırsa artık bağımsız değildir; likidasyon, spread, emir defteri, lot adımı modellenmemiştir."),indent=2),encoding="utf-8")

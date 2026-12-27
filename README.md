@@ -63,3 +63,26 @@ Yeni adaylar 2025-04-20 bitişli veri penceresi görülmeden oluşturuldu. Yeni 
 - Kâr garantisi yoktur. Yeterli örneklem, bağımsız yeni veride ve maliyet stresinde doğrulama gerekir.
 
 Bitget veri belgeleri: https://www.bitget.com/docs/catalog/classic-contract-market/classic-contract-market
+
+## BES 3.4 — kaldıraç laboratuvarı (gerçek emir yok)
+
+GitHub Actions'ın geniş parite testinde ek olarak **20 USDT** ile
+`v33_momentum_rank` için sabit 5x ve değişken 5/10/15/20/25x karşılaştırılır.
+Sinyal puanı kapanmış mumdaki ADX, kırılım kuvveti, piyasa yön uyumu ve
+7 günlük yönlü momentumdan oluşur; bu bir başarı olasılığı değildir.
+Stop mesafesi ve tasfiye tamponu yetersizse kaldıraç düşürülür veya işlem atlanır.
+Teminat yalnızca hesaplama amaçlıdır. Sabit %0,5 risk değişmez; ayrıca
+%2 riskli duyarlılık deneyi yalnızca araştırma amacıyla raporlanır.
+Lot miktarı aşağı yuvarlanır, minimum 5 USDT emir ve lot kısıtları uygulanır
+(27.12.2026 güncel Bitget limitleri, geçmiş limitler bilinmiyor).
+İzole teminat, yaklaşık %1 bakım teminatı ve funding rezervi modellenir.
+Gerçek mark fiyatı geçmişi olmadığından işlem fiyatı mumları ve %0,5 ters yön
+tamponuyla kötümser tasfiye vekili kullanılır; kesin borsa simülasyonu değildir.
+Aynı mumda stop ve tahmini tasfiye görülürse tasfiye önceliklidir.
+Kaldıraç tek başına pozisyon risk bütçesini artırmaz. Sonuçlar
+`results/leverage_20/leverage_summary.csv` içinde bulunur.
+
+Yerel: `python leverage_test.py --days 120 --cash 20`.
+Gerçek sistemde SL/TP borsa tarafında, pozisyon kapatıcı ve mark-price tetiklemeli
+olarak doğrulanmalıdır. Stop fiyatı garanti değildir. Bu depoda canlı emir
+gönderen kod, API anahtarı veya canlı stop bulunmaz.
