@@ -172,3 +172,16 @@ Araştırma kaynakları: [realistic momentum](https://doi.org/10.1093/rapstu/raa
 [basis](https://doi.org/10.1002/fut.22425),
 [cost-aware execution](https://arxiv.org/abs/2606.00060),
 [Bitget funding/OI API](https://www.bitget.com/docs/catalog/market/derivatives).
+
+## BES 5.0: geniş piyasa, geri çekilme sinyali (araştırma)
+TA Trading arşivi üzerinden 20 tarihsel sinyalin öncesindeki kamuya açık Bitget
+mumlarından bir hipotez oluşturuldu. 32 altcoin, 15dk veri ve 5 USDT teminat
+üst sınırıyla 5x ve en çok 50x izole kaldıraç senaryoları; borsa sınırları,
+mark fiyatı, fonlama, ücret ve kayma simüle edilir. Gerçek emir yok.
+Sonuç: 602 aday; 20 USDT testinde tüm tam dönem senaryoları zararlı.
+Canlı kullanımı uygun değildir. [BES 5.0 test raporu](BES5_TEST_RESULTS.md).
+
+```sh
+python -m unittest -v test_bes5
+python bes5.py --days 26 --end 2026-12-27
+```
