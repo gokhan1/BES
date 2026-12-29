@@ -1,0 +1,136 @@
+"""BES unified read-only radar. No exchange account/API keys or actual orders.
+Telegram deliveries require explicit --send and two GitHub secrets.
+"""
+import argparse,json,os,hashlib,math,sys
+from datetime import datetime,timezone,timedelta
+from pathlib import Path
+from urllib.request import urlopen,Request
+from urllib.error import HTTPError
+from concurrent.futures import ThreadPoolExecutor
+import paper4h as p
+import bes_scanner as normal
+import bes_burst_radar as burst
+import bes_burst_radar_v2 as v2
+import bes_radar_pipeline as pipeline
+import bes_candidate_analysis as bes
+import bes_chart_analysis as charts
+import bes_pattern_engine as patterns
+import gate_market,bes_base_radar,bes_news
+
+def bitget():
+    now=datetime.now(timezone.utc)
+    a=normal.scan(p.req('instruments'),p.req('tickers'),p.ms(now))
+    b=burst.scan(64)
+    return pipeline.combine(a,b,30)
+def safe_run(name,fn):
+    try:return fn()
+    except Exception as exc:return {'error':f'{name}: {type(exc).__name__}: {str(exc)[:150]}'}
+def pattern_preview(s,cut):
+    try:
+        d=burst.bars5(s,cut,900);btc=burst.bars5('BTCUSDT',cut,900)
+        result=patterns.current(d,btc);result['trend4h_history_note']='4h EMA21 needs at least 21 closed 4h candles; direct chart separately used.'
+        result['burst_v2']=v2.current(d,btc,dict(symbol=s,change24h_pct=0,funding_rate=0))
+        # V2 price-volume preview only; current exchange admission used original radar's ticker gates.
+        return dict(symbol=s,**result)
+    except Exception as e:return dict(symbol=s,error=type(e).__name__)
+def gate_pattern(s,cut):
+    try:
+        d=gate_market.bars(s,cut,900);btc=gate_market.bars('BTC_USDT',cut,900)
+        return dict(symbol=s,**patterns.current(d,btc),note='Pattern preview, not BES trade; long timeframe limited.')
+    except Exception as e:return dict(symbol=s,error=type(e).__name__)
+def gather():
+    start=datetime.now(timezone.utc)
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        jobs={n:pool.submit(safe_run,n,f) for n,f in [('bitget',bitget),('gate',gate_market.scan),('base',bes_base_radar.scan),('news',bes_news.scan)]}
+        report={n:f.result() for n,f in jobs.items()}
+    report['asof']=start.isoformat()
+    b=report['bitget'];g=report['gate'];cand=b.get('candidate_symbols',[])
+    if cand:
+        utc=datetime.now(timezone.utc);closed=utc.replace(hour=utc.hour//4*4,minute=0,second=0,microsecond=0).astimezone(p.TZ)
+        bes.ASOF=closed;bes.END=closed+timedelta(hours=4)
+        # Disposable file; no pretend forward session started. Never overwrite a published manifest.
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            bes.M=Path(tmp)/'preview.json'
+            report['bes_signals']=safe_run('BES',lambda:pipeline.align_burst_sources(b,bes.generate(datetime.now(p.TZ)+timedelta(minutes=8),cand)))
+        ranked=list(dict.fromkeys(b['burst_scan']['candidate_symbols']+cand))[:8]
+        report['charts']=safe_run('charts',lambda:charts.analyze_symbols(ranked))
+        cut=datetime.fromisoformat(b['burst_scan']['asof'])
+        with ThreadPoolExecutor(max_workers=4) as pool:report['pattern_context']=list(pool.map(lambda s:pattern_preview(s,cut),ranked[:5]))
+    else:report['bes_signals']={'signals':[]};report['charts']={'charts':[]};report['pattern_context']=[]
+    if g.get('candidate_symbols'):
+        cut=datetime.fromisoformat(g['asof'])
+        with ThreadPoolExecutor(max_workers=3) as pool:report['gate_pattern_context']=list(pool.map(lambda s:gate_pattern(s,cut),g['candidate_symbols'][:4]))
+    else:report['gate_pattern_context']=[]
+    return report
+
+def load_state(path):
+    if not path.exists():return {}
+    try:return json.loads(path.read_text())
+    except (ValueError,OSError):return {}
+def new_items(report,state,now):
+    out=[]
+    def emit(key,msg,ttl):
+        try:last=float(state.get(key,0))
+        except (TypeError,ValueError):last=0
+        if now-last>=ttl:out.append((key,msg))
+    for n in report.get('news',{}).get('items',[])[:12]:
+        emit('news:'+n['id'],f"📰 {n['category']} | {n['source']}\n{n['title']}\n{n['published']}\n{n['url']}",7*86400)
+    for exchange,scan in [('Bitget',report.get('bitget',{}).get('burst_scan',{})),('Gate',report.get('gate',{}))]:
+        candidates=[x for x in scan.get('results',[]) if x.get('status')=='CANDIDATE']
+        for x in candidates[:3]:
+            s=x['symbol'];key=f'burst:{exchange}:{s}'
+            message=f"📡 Erken hareket adayı | {exchange} {s}\nRadar {x['score']:.0f}/100, fiyat {x['close']:.8g}, hacim {x['volume_multiplier']:.2f}x, 1s değişim %{x['change_1h_pct']:.2f}.\nSinyal değil; grafik ve risk kontrolü gerekli."
+            if exchange=='Bitget':
+                sig=next((q for q in report.get('bes_signals',{}).get('signals',[]) if q['symbol']==s),None)
+                if sig:
+                    message+=f"\nBES: {sig['side']}, {sig['score']}/100 (olasılık değil)."
+                    if sig['side']=='LONG' and sig.get('A'):
+                        a=sig['A'];message+=f" Sanal A: {a['entry']:.8g}; SL {a['stop']:.8g}; TP1 {a['tp1']:.8g}; TP2 {a['tp2']:.8g}."
+                chart=next((q for q in report.get('charts',{}).get('charts',[]) if q['symbol']==s),None)
+                if chart:
+                    message+="\n1s/4s/günlük yön: "+"/".join(chart['frames'][k]['trend'] for k in ('1H','4H','1D'))
+            emit(key,message,4*3600)
+    for x in [x for x in report.get('base',{}).get('results',[]) if x['status']=='BASE_WATCH'][:3]:
+        emit('base:'+x['symbol'],f"🔍 Uzun taban izleme (spot): {x['symbol']}\nPuan {x['score']}/100, destek {x['support']:.8g}, direnç {x['resistance']:.8g}. Düşük likidite ve düşüş riski vardır; işlem sinyali değil.",24*3600)
+    return out[:8]
+
+def telegram_send(message):
+    token=os.environ.get('TELEGRAM_BOT_TOKEN') or os.environ.get('TELEGRAM_TOKEN')
+    chat=os.environ.get('TELEGRAM_CHAT_ID') or os.environ.get('CHAT_ID')
+    if not token or not chat:return False,'MISSING_SECRETS'
+    # Never log credentials, URL, chat id or server error body.
+    try:
+        req=Request(f'https://api.telegram.org/bot{token}/sendMessage',data=json.dumps(dict(chat_id=chat,text=message,disable_web_page_preview=True)).encode(),headers={'Content-Type':'application/json'},method='POST')
+        with urlopen(req,timeout=15) as r:result=json.load(r)
+        return bool(result.get('ok')), 'DELIVERED' if result.get('ok') else 'REJECTED'
+    except HTTPError as e:return False,f'HTTP_{e.code}'
+    except Exception:return False,'NETWORK_ERROR'
+def clean(x):
+    if isinstance(x,dict):return {k:clean(v) for k,v in x.items()}
+    if isinstance(x,(list,tuple)):return [clean(v) for v in x]
+    if hasattr(x,'item'):return clean(x.item())
+    if isinstance(x,float) and not math.isfinite(x):return None
+    return x
+def main():
+    cli=argparse.ArgumentParser();cli.add_argument('--send',action='store_true');cli.add_argument('--test-telegram',action='store_true');cli.add_argument('--state',default='.bes_state/state.json');cli.add_argument('--out',default='bes_radar_report.json');a=cli.parse_args()
+    if a.test_telegram:
+        if not a.send:raise SystemExit('test requires --send')
+        ok,status=telegram_send('✅ BES Radar bağlantı testi. Gerçek emir gönderilmez.');print('Telegram:',status);return 0 if ok else 2
+    report=gather();path=Path(a.state);state=load_state(path);now=datetime.now(timezone.utc).timestamp();alerts=new_items(report,state,now)
+    report['alerts']=[{'key':k,'text':m} for k,m in alerts]
+    report['telegram']={'configured':bool((os.environ.get('TELEGRAM_BOT_TOKEN') or os.environ.get('TELEGRAM_TOKEN')) and (os.environ.get('TELEGRAM_CHAT_ID') or os.environ.get('CHAT_ID'))),'sent':0,'results':[]}
+    if a.send:
+        for key,m in alerts:
+            ok,status=telegram_send(m)
+            report['telegram']['results'].append(status)
+            if ok:state[key]=now;report['telegram']['sent']+=1
+            elif status=='MISSING_SECRETS':break
+        path.parent.mkdir(parents=True,exist_ok=True)
+        path.write_text(json.dumps({k:v for k,v in state.items() if isinstance(v,(float,int)) and now-v<7*86400}))
+    Path(a.out).write_text(json.dumps(clean(report),indent=2,allow_nan=False))
+    print(json.dumps(dict(bitget=len(report.get('bitget',{}).get('candidate_symbols',[])),gate=len(report.get('gate',{}).get('candidate_symbols',[])),base=len(report.get('base',{}).get('results',[])),news=len(report.get('news',{}).get('items',[])),alerts=len(alerts),telegram=report['telegram'],
+      errors={k:report[k].get('error') for k in ('bitget','gate','base','news') if report[k].get('error')}),indent=2))
+    if all(report[k].get('error') for k in ('bitget','gate','news')):return 1
+    return 0
+if __name__=='__main__':sys.exit(main())
