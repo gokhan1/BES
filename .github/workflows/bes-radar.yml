@@ -1,0 +1,68 @@
+name: BES Radar - Haber ve Grafik (Emir Yok)
+on:
+  workflow_dispatch:
+    inputs:
+      telegram_test:
+        description: 'Sadece Telegram bağlantı testi'
+        type: boolean
+        default: false
+  push:
+    branches: [main]
+    paths:
+      - 'radar/**'
+      - '.github/workflows/bes-radar.yml'
+  schedule:
+    - cron: '7,22,37,52 * * * *'
+permissions:
+  contents: read
+concurrency:
+  group: bes-radar
+  cancel-in-progress: false
+jobs:
+  radar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: requirements.txt
+      - run: pip install -r requirements.txt
+      - name: Radar unit tests
+        run: python -m unittest discover -s radar -p 'test_radar.py' -v
+      - name: Restore delivered-alert state
+        if: ${{ !inputs.telegram_test }}
+        uses: actions/cache/restore@v4
+        with:
+          path: .bes_state
+          key: bes-alerts-v1-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: bes-alerts-v1-
+      - name: Run read-only market/news radar
+        if: ${{ !inputs.telegram_test }}
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: python radar/bes_live_radar.py --send --out bes_radar_report.json
+      - name: Send Telegram connection test
+        if: ${{ inputs.telegram_test }}
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: python radar/bes_live_radar.py --send --test-telegram
+      - name: Save delivered-alert state
+        if: ${{ always() && !inputs.telegram_test && hashFiles('.bes_state/state.json') != '' }}
+        uses: actions/cache/save@v4
+        with:
+          path: .bes_state
+          key: bes-alerts-v1-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Preserve public-data report
+        if: ${{ always() && !inputs.telegram_test && hashFiles('bes_radar_report.json') != '' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: bes-radar-report
+          path: bes_radar_report.json
+          retention-days: 3
