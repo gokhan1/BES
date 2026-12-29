@@ -1,7 +1,9 @@
 """BES unified read-only radar. No exchange account/API keys or actual orders.
 Telegram deliveries require explicit --send and two GitHub secrets.
 """
-import argparse,json,os,hashlib,math,sys
+import argparse,json,os,hashlib,math,sys,re
+from urllib.parse import urlencode
+from html import unescape
 from datetime import datetime,timezone,timedelta
 from pathlib import Path
 from urllib.request import urlopen,Request
@@ -68,6 +70,44 @@ def load_state(path):
     if not path.exists():return {}
     try:return json.loads(path.read_text())
     except (ValueError,OSError):return {}
+def turkish_headline(n):
+    title=n["title"]
+    # Preserve known project names, date and technical meaning in common announcements.
+    m=re.fullmatch(r"Gate Announces the Delisting of (.+)",title,re.I)
+    if m:return f"Gate, {m.group(1)} varlığını listeden çıkaracağını duyurdu."
+    if title=="Consensus Layer upgrade for January 7, 2027: temporarily pausing automatic attester slashings":
+        return "Ethereum: 7 Ocak 2027 konsensüs katmanı güncellemesiyle otomatik doğrulayıcı cezaları geçici olarak durdurulacak."
+    # Send only a public headline, never any credentials, user data or chat information.
+    try:
+        if len(title.encode("utf-8"))<=500:
+            url="https://api.mymemory.translated.net/get?"+urlencode({"q":title,"langpair":"en|tr"})
+            with urlopen(url,timeout=8) as f:j=json.load(f)
+            tr=unescape(str(j.get("responseData",{}).get("translatedText",""))).strip()
+            if int(j.get("responseStatus",0))==200 and tr and tr.casefold()!=title.casefold() and not re.search(r"mymemory warning|query length|limit exceeded|invalid language",tr,re.I):
+                # Reject obvious untranslated English sentences; proper nouns remain intact.
+                if not re.search(r"\b(the|announces|delisting|temporarily|will be|for the|launches|upgrade for)\b",tr,re.I):
+                    return tr+" (otomatik çeviri)"
+    except Exception:
+        pass
+    symbols=re.findall(r"\(([A-Z0-9]{2,12})\)",title)
+    subject=", ".join(dict.fromkeys(symbols))
+    if not subject:
+        subject=", ".join(dict.fromkeys(re.findall(r"\b[A-Z0-9]{3,12}USDT\b",title)))
+    # Never repeat original English title when translation is unavailable.
+    label=n["category"]
+    if re.search(r"delist",title,re.I):label="Listeden çıkarma duyurusu"
+    elif re.search(r"unlock",title,re.I):label="Token kilit açılışı"
+    elif re.search(r"mainnet|testnet",title,re.I):label="Ana ağ veya test ağı duyurusu"
+    elif re.search(r"upgrade|hard fork",title,re.I):label="Ağ güncellemesi"
+    elif re.search(r"governance|proposal",title,re.I):label="Yönetişim / öneri duyurusu"
+    return f"{label}"+(f": {subject}" if subject else "")+". Ayrıntılı çeviri şu an alınamadı; kaynak bağlantısı aşağıda."
+def local_date(iso):
+    try:
+        d=datetime.fromisoformat(iso).astimezone(timezone(timedelta(hours=3)))
+        return d.strftime("%d.%m.%Y %H:%M")+" (Türkiye saati)"
+    except (TypeError,ValueError):return "Yayın saati bilinmiyor"
+def direction_tr(x):
+    return {"bullish":"Yükseliş","bearish":"Düşüş","mixed":"Kararsız","LONG":"LONG (yükseliş)","SHORT":"SHORT (düşüş)"}.get(x,"Belirsiz")
 def new_items(report,state,now):
     out=[]
     def emit(key,msg,ttl):
@@ -75,7 +115,13 @@ def new_items(report,state,now):
         except (TypeError,ValueError):last=0
         if now-last>=ttl:out.append((key,msg))
     for n in report.get('news',{}).get('items',[])[:12]:
-        emit('news:'+n['id'],f"📰 {n['category']} | {n['source']}\n{n['title']}\n{n['published']}\n{n['url']}",7*86400)
+        key='news:'+n['id']
+        try:previous=float(state.get(key,0))
+        except (TypeError,ValueError):previous=0
+        if now-previous<7*86400:continue
+        if len(out)>=5:break
+        source={'Ethereum Foundation':'Ethereum Vakfı','Starknet forum':'Starknet topluluk forumu'}.get(n['source'],n['source'])
+        emit(key,f"📰 {n['category']} | {source}\n{turkish_headline(n)}\n{local_date(n['published'])}\n{n['url']}",7*86400)
     for exchange,scan in [('Bitget',report.get('bitget',{}).get('burst_scan',{})),('Gate',report.get('gate',{}))]:
         candidates=[x for x in scan.get('results',[]) if x.get('status')=='CANDIDATE']
         for x in candidates[:3]:
@@ -84,12 +130,13 @@ def new_items(report,state,now):
             if exchange=='Bitget':
                 sig=next((q for q in report.get('bes_signals',{}).get('signals',[]) if q['symbol']==s),None)
                 if sig:
-                    message+=f"\nBES: {sig['side']}, {sig['score']}/100 (olasılık değil)."
+                    message+=f"\nBES: {direction_tr(sig['side'])}, {sig['score']}/100 (olasılık değil)."
+                    if sig['side']!='LONG':message+=' Yön çelişkisi: yükseliş radarı ile BES uyumlu değil; işlem adayı değil.'
                     if sig['side']=='LONG' and sig.get('A'):
-                        a=sig['A'];message+=f" Sanal A: {a['entry']:.8g}; SL {a['stop']:.8g}; TP1 {a['tp1']:.8g}; TP2 {a['tp2']:.8g}."
+                        a=sig['A'];message+=f" Sanal A: {a['entry']:.8g}; zarar durdur {a['stop']:.8g}; hedef 1 {a['tp1']:.8g}; hedef 2 {a['tp2']:.8g}."
                 chart=next((q for q in report.get('charts',{}).get('charts',[]) if q['symbol']==s),None)
                 if chart:
-                    message+="\n1s/4s/günlük yön: "+"/".join(chart['frames'][k]['trend'] for k in ('1H','4H','1D'))
+                    message+="\n1s/4s/günlük yön: "+" / ".join(direction_tr(chart['frames'][k]['trend']) for k in ('1H','4H','1D'))
             emit(key,message,4*3600)
     for x in [x for x in report.get('base',{}).get('results',[]) if x['status']=='BASE_WATCH'][:3]:
         emit('base:'+x['symbol'],f"🔍 Uzun taban izleme (spot): {x['symbol']}\nPuan {x['score']}/100, destek {x['support']:.8g}, direnç {x['resistance']:.8g}. Düşük likidite ve düşüş riski vardır; işlem sinyali değil.",24*3600)
