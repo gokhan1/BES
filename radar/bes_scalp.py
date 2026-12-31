@@ -54,9 +54,9 @@ def untouched(plan,r,y,now,s):
 def notice(plan):
     fmt=lambda t:datetime.fromtimestamp(t/1000,timezone.utc).astimezone(timezone(timedelta(hours=3))).strftime('%d.%m %H:%M')
     e=plan['entry'];w=plan['atr']*.05
-    side='LONG' if plan['side']==1 else 'SHORT'
+    side='Yükseliş' if plan['side']==1 else 'Düşüş'
     return (f"⚡ BES 15 dk gir-çık adayı · Bitget vadeli SOLUSDT · {side}\n"
             f"{fmt(plan['t'])} TSİ · {plan['kind']} · ilk temas {e-w:.7g}–{e+w:.7g}\n"
-            f"Stop {plan['stop']:.7g} · 1R {e+plan['side']*plan['atr']:.7g} · 2R {plan['tp']:.7g}\n"
+            f"Stop {plan['stop']:.7g} · hedefler {e+plan['side']*plan['atr']:.7g} / {plan['tp']:.7g}\n"
             f"Giriş {fmt(plan['expires'])} TSİ’de iptal · en çok 60 dk. Geçtiyse kovalama.\n"
-            "15 dk kapanış ve 1 saat uyumlu · 5 dk teyidi · hacim ≥1,4× · deneysel, test zararda.")
+            "15 dk kapanış ve 1 saat uyumlu · hacim ≥1,4× · deneysel, test zararda.")
