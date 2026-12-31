@@ -40,6 +40,8 @@ def gate_pattern(s,cut):
         d=gate_market.bars(s,cut,900);btc=gate_market.bars('BTC_USDT',cut,900)
         return dict(symbol=s,**patterns.current(d,btc),note='Pattern preview, not BES trade; long timeframe limited.')
     except Exception as e:return dict(symbol=s,error=type(e).__name__)
+from bes_stage import enrich,describe
+
 def gather():
     start=datetime.now(timezone.utc)
     with ThreadPoolExecutor(max_workers=4) as pool:
@@ -64,6 +66,7 @@ def gather():
         cut=datetime.fromisoformat(g['asof'])
         with ThreadPoolExecutor(max_workers=3) as pool:report['gate_pattern_context']=list(pool.map(lambda s:gate_pattern(s,cut),g['candidate_symbols'][:4]))
     else:report['gate_pattern_context']=[]
+    enrich(report)
     return report
 
 def load_state(path):
@@ -123,23 +126,26 @@ def new_items(report,state,now):
         source={'Ethereum Foundation':'Ethereum Vakfı','Starknet forum':'Starknet topluluk forumu'}.get(n['source'],n['source'])
         emit(key,f"📰 {n['category']} | {source}\n{turkish_headline(n)}\n{local_date(n['published'])}\n{n['url']}",7*86400)
     for exchange,scan in [('Bitget',report.get('bitget',{}).get('burst_scan',{})),('Gate',report.get('gate',{}))]:
-        candidates=[x for x in scan.get('results',[]) if x.get('status')=='CANDIDATE']
-        for x in candidates[:3]:
-            s=x['symbol'];key=f'burst:{exchange}:{s}'
-            message=f"📡 Erken hareket adayı | {exchange} {s}\nRadar {x['score']:.0f}/100, fiyat {x['close']:.8g}, hacim {x['volume_multiplier']:.2f}x, 1s değişim %{x['change_1h_pct']:.2f}.\nSinyal değil; grafik ve risk kontrolü gerekli."
-            if exchange=='Bitget':
-                sig=next((q for q in report.get('bes_signals',{}).get('signals',[]) if q['symbol']==s),None)
-                if sig:
-                    message+=f"\nBES: {direction_tr(sig['side'])}, {sig['score']}/100 (olasılık değil)."
-                    if sig['side']!='LONG':message+=' Yön çelişkisi: yükseliş radarı ile BES uyumlu değil; işlem adayı değil.'
-                    if sig['side']=='LONG' and sig.get('A'):
-                        a=sig['A'];message+=f" Sanal A: {a['entry']:.8g}; zarar durdur {a['stop']:.8g}; hedef 1 {a['tp1']:.8g}; hedef 2 {a['tp2']:.8g}."
-                chart=next((q for q in report.get('charts',{}).get('charts',[]) if q['symbol']==s),None)
-                if chart:
-                    message+="\n1s/4s/günlük yön: "+" / ".join(direction_tr(chart['frames'][k]['trend']) for k in ('1H','4H','1D'))
-            emit(key,message,4*3600)
+        for x in scan.get('results',[]):
+            v=x.get('stage')
+            if not v or not 0<=now*1000-v['t']<300000:continue
+            if x['status'] not in ('CANDIDATE','LATE_OVERHEATED'):continue
+            if x['status']=='LATE_OVERHEATED' and v['status']!='late':continue
+            s=x['symbol']
+            sig=next((q for q in report.get('bes_signals',{}).get('signals',[]) if q['symbol']==s),None) if exchange=='Bitget' else None
+            if v['status']=='early' and exchange=='Bitget' and (not sig or sig['side']!='LONG' or not sig.get('A')):
+                v=dict(v,status='conflict')
+            message=f"📡 {exchange} vadeli · {s}\n"+describe(v)
+            if sig:
+                message+=f"\nBES {direction_tr(sig['side'])} · {sig['score']}/100 (olasılık değil)"
+                if v['status']=='early':
+                    a=sig['A']
+                    message+=f"\nSanal A {a['entry']} · stop {a['stop']} · hedefler {a['tp1']} / {a['tp2']}"
+            emit(f'burst:{exchange}:{s}',message,4*3600)
     for x in [x for x in report.get('base',{}).get('results',[]) if x['status']=='BASE_WATCH'][:3]:
-        emit('base:'+x['symbol'],f"🔍 Uzun taban izleme (spot): {x['symbol']}\nPuan {x['score']}/100, destek {x['support']:.8g}, direnç {x['resistance']:.8g}. Düşük likidite ve düşüş riski vardır; işlem sinyali değil.",24*3600)
+        v=x.get('stage')
+        if v and 0<=now*1000-v['t']<300000:
+            emit('base:'+x['symbol'],f"🔍 Bitget spot · {x['symbol']}\n"+describe(v),24*3600)
     return out[:8]
 
 def telegram_send(message):
