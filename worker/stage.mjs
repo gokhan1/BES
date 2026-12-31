@@ -66,9 +66,9 @@ async function webhook(req,env){
   const [a,b]=await Promise.all([digest(header),digest(secret)])
   if(a.reduce((v,x,i)=>v|(x^b[i]),0))return deny()
   const u=await req.json().catch(()=>null),msg=u?.message
-  if(!msg||msg.from?.is_bot||String(msg.chat?.id)!==String(chat)||!Number.isSafeInteger(u.update_id))return deny()
+  if(!msg||msg.from?.is_bot||String(msg.chat?.id)!==String(chat)||!Number.isSafeInteger(u.update_id))return empty()
   const match=/^\/(tara|durum|radar|takip|haber|yardim)(?:@(\w+))?\s*$/.exec(msg.text||'')
-  if(!match||(match[2]&&match[2].toLowerCase()!==env.BOT_USERNAME?.toLowerCase()))return empty()
+  if(!match||(match[2]&&match[2].toLowerCase()!==(env.BOT_USERNAME||'Bes_00bot').toLowerCase()))return empty()
   const now=Date.now(),phase=now%slot,t=now-phase
   if(!Number.isInteger(msg.date)||Math.abs(now-msg.date*1000)>120000||busy)return empty()
   busy=true
@@ -82,7 +82,7 @@ async function webhook(req,env){
     const hold=state.cooldown?.['api.kraken.com']?.until||0
     const blocked=phase<100000||phase>240000||state.t!==t
     const ready=cmd==='tara'&&!blocked&&now>=hold&&now>=(prev.until||0)
-    const next={day,count:count+1,id:u.update_id,at:now,until:ready?now+slot:prev.until}
+    const next={command:cmd,scan:ready,day,count:count+1,id:u.update_id,at:now,until:ready?now+slot:prev.until}
     await kv.put('bes-cmd',JSON.stringify(next))
     if(cmd==='yardim')return reply('/tara — yeni spot taraması\n/durum — son tarama\n/radar — son değerlendirme\n/haber — haber kaynakları\n/takip — izlenenler')
     if(cmd==='takip')return reply('Kraken spot SOL, ETH, XRP. Her 5 dakikada bir parite. Vadeli veriler ayrı izlenir.')
@@ -90,7 +90,8 @@ async function webhook(req,env){
     if(cmd==='haber')return reply('Son duyuru kontrolleri\nGate '+age('GateNews')+'\nBitget '+age('BitgetNews'))
     if(cmd==='durum')return reply('Son otomatik tarama '+(state.t?stamp(state.t)+' · '+Math.floor((now-state.t)/60000)+' dk önce':'yok')+'\nKraken spot '+age('Kraken')+'\nGate '+age('Gate')+'\nBitget '+age('Bitget'))
     if(cmd==='radar')return reply(state.report?.stage?.t===t?state.report.stage.text:'Güncel doğrulanmış değerlendirme yok.')
-    if(!ready)return reply(blocked?'Otomatik tarama korunuyor. Döngünün üçüncü veya dördüncü dakikasında tekrar deneyin.':'Bekleme süresi dolmadı. Daha sonra tekrar deneyin.')
+    if(!ready&&blocked&&state.report?.stage?.t===t)return reply('Otomatik turla çakışmayı önlemek için son sonuç gösteriliyor. Yeni tarama için döngünün üçüncü veya dördüncü dakikasını kullanın.\n'+state.report.stage.text)
+  if(!ready)return reply(blocked?'Otomatik tarama korunuyor. Döngünün üçüncü veya dördüncü dakikasında tekrar deneyin.':'Bekleme süresi dolmadı. Daha sonra tekrar deneyin.')
     const pair=['SOLUSD','ETHUSD','XRPUSD'][(t/slot+1)%3]
     try{
       const get=async url=>{
@@ -108,7 +109,7 @@ async function webhook(req,env){
       const manualUntil=Number(await kv.get('bes-manual-hold'))
       if(now<manualUntil)return reply('Kaynak beklemede.')
       const result=await stageScan(get,pair,t)
-      return reply('Elle tarama · '+result.text)
+      console.log('BES_MANUAL_SPOT_OK',result.pair,result.t);return reply('Elle tarama · '+result.text)
     }catch{return reply('Güncel veri doğrulanamadı. Aday üretilmedi.')}
   }finally{busy=false}
 }

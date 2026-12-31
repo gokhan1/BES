@@ -21,7 +21,7 @@ globalThis.fetch=async url=>{
  return Response.json({error:[],result:{spot:Array.from({length:73},(_,i)=>[(end+(i-72)*interval)/1000,1,2,1,1,1,100000]),last:1}})
 }
 test('secret',async()=>{reset();assert.equal((await webhook(req(1,'/tara','bad'),env)).status,403)})
-test('chat',async()=>{reset();assert.equal((await webhook(req(1,'/tara',secret,2),env)).status,403)})
+test('chat',async()=>{reset();assert.equal((await webhook(req(1,'/tara',secret,2),env)).status,204)})
 test('manual, duplicate, cooldown',async()=>{
  reset();const r=await (await webhook(req(1),env)).json();assert.match(r.text,/Elle tarama.*Kraken spot/)
  assert.equal(r.method,'sendMessage');assert.equal(calls,3)
@@ -63,3 +63,6 @@ test('önbellek yalnız aynı kapanışta geçerli',async()=>{
  await stageScan(get,'SOLUSD',t,null,frames)
  assert.equal(calls,4)
 })
+test('özel sohbet dışına yanıt yok',async()=>{reset();const r=await webhook(req(8,'/tara',secret,3),env);assert.equal(await r.text(),'');assert.equal(calls,0);assert.ok(!state['bes-cmd'])})
+test('kendi bot adı',async()=>{reset();await webhook(req(1,'/tara@Bes_00bot'),env);assert.equal(calls,3);assert.equal(state['bes-cmd'].scan,true)})
+test('aynı tur özeti',async()=>{reset();now=t+30000;state['bes-v1'].report={stage:{t,text:'Güncel'}};assert.match((await(await webhook(req(3),env)).json()).text,/Güncel/);assert.equal(calls,0)})
