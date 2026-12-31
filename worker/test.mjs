@@ -38,7 +38,7 @@ import {scalpPlan,scalpText} from './scalp.mjs'
 import {replay} from './replay.mjs'
 const candles=Array.from({length:49},(_,i)=>{
  const p=100+i*.05
- return [t+(i-49)*slot,p,p+.18,p-.18,p,i===48?30000:15000]
+ return [t+(i-49)*slot,p,p+.18,p-.18,p,i===48?60000:15000]
 })
 for(const side of [1,-1])test('yön '+side,()=>{
  const d=side===1?candles:candles.map(([x,o,h,l,c,v])=>[x,200-o,200-l,200-h,200-c,v])
@@ -50,9 +50,9 @@ for(const side of [1,-1])test('yön '+side,()=>{
 })
 test('ilk temas, stop önceliği ve ücret',()=>{
  const a=candles.concat(Array.from({length:7},(_,i)=>[t+i*slot,102.4,105,99,102,50000]))
- const r=replay(a)
+ const r=replay(a,1,true)
  assert.equal(r.log[0].why,'SL');assert.equal(r.count,1);assert.ok(r.net<0&&r.net>=-.10001)
- assert.ok(replay(a,2).net<=r.net+1e-8)
+ assert.ok(replay(a,2,true).net<=r.net+1e-8)
 })
 test('önbellek yalnız aynı kapanışta geçerli',async()=>{
  reset();const frames={},get=async url=>(await fetch(url)).json()
@@ -66,3 +66,14 @@ test('önbellek yalnız aynı kapanışta geçerli',async()=>{
 test('özel sohbet dışına yanıt yok',async()=>{reset();const r=await webhook(req(8,'/tara',secret,3),env);assert.equal(await r.text(),'');assert.equal(calls,0);assert.ok(!state['bes-cmd'])})
 test('kendi bot adı',async()=>{reset();await webhook(req(1,'/tara@Bes_00bot'),env);assert.equal(calls,3);assert.equal(state['bes-cmd'].scan,true)})
 test('aynı tur özeti',async()=>{reset();now=t+30000;state['bes-v1'].report={stage:{t,text:'Güncel'}};assert.match((await(await webhook(req(3),env)).json()).text,/Güncel/);assert.equal(calls,0)})
+test('15 dk kapanış ve 30 dk süre',()=>{
+ const p=scalpPlan(candles,t,.0004)
+ assert.equal(p.expires,t+1800000)
+ assert.equal(scalpPlan(candles.map(([x,...r])=>[x+slot,...r]),t+slot,.0004),null)
+})
+test('tek 5 dk hacmi tek başına yetmez',()=>{
+ const d=structuredClone(candles)
+ d[48][5]=24000
+ assert.equal(scalpPlan(d,t,.0004),null)
+ assert.ok(scalpPlan(d,t,.0004,true))
+})
