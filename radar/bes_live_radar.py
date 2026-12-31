@@ -146,7 +146,11 @@ def new_items(report,state,now):
         v=x.get('stage')
         if v and 0<=now*1000-v['t']<300000:
             emit('base:'+x['symbol'],f"🔍 Bitget spot · {x['symbol']}\n"+describe(v),24*3600)
-    return out[:8]
+    plan=report.get('scalp')
+    if plan and plan.get('text') and 0<=now*1000-plan['t']<300000:
+        emit('scalp:SOLUSDT',plan['text'],1800)
+        if out and out[-1][0]=='scalp:SOLUSDT':out.insert(0,out.pop())
+    return out[:9 if out and out[0][0]=='scalp:SOLUSDT' else 8]
 
 def telegram_send(message):
     token=os.environ.get('TELEGRAM_BOT_TOKEN') or os.environ.get('TELEGRAM_TOKEN')
@@ -166,15 +170,26 @@ def clean(x):
     if isinstance(x,float) and not math.isfinite(x):return None
     return x
 def main():
-    cli=argparse.ArgumentParser();cli.add_argument('--send',action='store_true');cli.add_argument('--test-telegram',action='store_true');cli.add_argument('--state',default='.bes_state/state.json');cli.add_argument('--out',default='bes_radar_report.json');a=cli.parse_args()
+    cli=argparse.ArgumentParser();cli.add_argument('--scalp',action='store_true');cli.add_argument('--send',action='store_true');cli.add_argument('--test-telegram',action='store_true');cli.add_argument('--state',default='.bes_state/state.json');cli.add_argument('--out',default='bes_radar_report.json');a=cli.parse_args()
     if a.test_telegram:
         if not a.send:raise SystemExit('test requires --send')
         ok,status=telegram_send('✅ BES Radar bağlantı testi. Gerçek emir gönderilmez.');print('Telegram:',status);return 0 if ok else 2
-    report=gather();path=Path(a.state);state=load_state(path);now=datetime.now(timezone.utc).timestamp();alerts=new_items(report,state,now)
+    report=gather()
+    if a.scalp or os.getenv('BES_SCALP','watch')=='watch':
+        try:
+            import bes_scalp
+            plan=bes_scalp.live()
+            report['scalp']=dict(plan,text=bes_scalp.notice(plan)) if plan and bes_scalp.fresh(plan) else None
+        except Exception as exc:report['scalp']={'error':type(exc).__name__}
+    path=Path(a.state);state=load_state(path);now=datetime.now(timezone.utc).timestamp();alerts=new_items(report,state,now)
     report['alerts']=[{'key':k,'text':m} for k,m in alerts]
     report['telegram']={'configured':bool((os.environ.get('TELEGRAM_BOT_TOKEN') or os.environ.get('TELEGRAM_TOKEN')) and (os.environ.get('TELEGRAM_CHAT_ID') or os.environ.get('CHAT_ID'))),'sent':0,'results':[]}
     if a.send:
         for key,m in alerts:
+            if key=='scalp:SOLUSDT':
+                try:
+                    if not bes_scalp.fresh(report['scalp']):continue
+                except Exception:continue
             ok,status=telegram_send(m)
             report['telegram']['results'].append(status)
             if ok:state[key]=now;report['telegram']['sent']+=1
