@@ -147,7 +147,7 @@ def new_items(report,state,now):
         if v and 0<=now*1000-v['t']<300000:
             emit('base:'+x['symbol'],f"🔍 Bitget spot · {x['symbol']}\n"+describe(v),24*3600)
     plan=report.get('scalp')
-    if plan and plan.get('text') and 0<=now*1000-plan['t']<300000:
+    if plan and plan.get('text') and 0<=now*1000-plan['t']<870000 and plan['expires']-now*1000>=930000:
         emit('scalp:SOLUSDT',plan['text'],1800)
         if out and out[-1][0]=='scalp:SOLUSDT':out.insert(0,out.pop())
     return out[:9 if out and out[0][0]=='scalp:SOLUSDT' else 8]
