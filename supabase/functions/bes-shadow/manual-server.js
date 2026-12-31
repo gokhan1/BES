@@ -113,7 +113,9 @@ export async function manual(req,sql,run=scan,clock=Date.now){
  if(!record||now-bucket>=865000)return reply('Gate · kapanış kaydı bekleniyor.\n'+note)
  const [paused]=await sql`select 1 from bes_private.limits where venue='Gate' and until_at>now()`
  if(paused)return reply('Gate · veri erişimi beklemede.\n'+note)
- const v=await run(true)
+ const deadline=AbortSignal.timeout(4500)
+ const v=await run(true,(url,opts)=>fetch(url,{...opts,signal:deadline}))
+ if(deadline.aborted)return reply("Gate · süre doldu, aday üretilmedi.\n"+note)
  if(v.reason?.startsWith('HTTP')||v.reason==='veri eksik'){
  const ms=Math.max(hold.get('Gate')||0,clock()+900000)
  await sql`insert into bes_private.limits values('Gate',to_timestamp(${ms}/1000.0)) on conflict(venue) do update set until_at=greatest(bes_private.limits.until_at,excluded.until_at)`
