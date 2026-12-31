@@ -1,3 +1,4 @@
+import {scalpPlan,scalpText} from './scalp.mjs'
 // OHLC rows [open time ms, open, high, low, close, quote turnover].
 const minute=60000, slot=300000
 function closed(rows,step,n,t){
@@ -79,38 +80,53 @@ async function webhook(req,env){
     if(count>=120)return empty()
     const state=await kv.get('bes-v1','json')||{},cmd=match[1]
     const reply=text=>Response.json({method:'sendMessage',chat_id:chat,text,disable_web_page_preview:true})
-    const hold=state.cooldown?.['api.kraken.com']?.until||0
+    const hold=state.cooldown?.['api.gateio.ws']?.until||0
     const blocked=phase<100000||phase>240000||state.t!==t
     const ready=cmd==='tara'&&!blocked&&now>=hold&&now>=(prev.until||0)
     const next={command:cmd,scan:ready,day,count:count+1,id:u.update_id,at:now,until:ready?now+slot:prev.until}
     await kv.put('bes-cmd',JSON.stringify(next))
-    if(cmd==='yardim')return reply('/tara — yeni spot taraması\n/durum — son tarama\n/radar — son değerlendirme\n/haber — haber kaynakları\n/takip — izlenenler')
-    if(cmd==='takip')return reply('Kraken spot SOL, ETH, XRP. Her 5 dakikada bir parite. Vadeli veriler ayrı izlenir.')
+    if(cmd==='yardim')return reply('/tara — Gate vadeli SOL_USDT, 15 dk\n/durum — son tarama\n/radar — vadeli erişimi\n/haber — duyuru kontrolleri\n/takip — izlenenler')
+    if(cmd==='takip')return reply('15 dk gir-çık · SOL/USDT vadeli\nBitget otomatik bildirim · Gate elle tarama')
     const age=k=>state.last?.[k]?stamp(state.last[k]):'veri yok'
     if(cmd==='haber')return reply('Son duyuru kontrolleri\nGate '+age('GateNews')+'\nBitget '+age('BitgetNews'))
-    if(cmd==='durum')return reply('Son otomatik tarama '+(state.t?stamp(state.t)+' · '+Math.floor((now-state.t)/60000)+' dk önce':'yok')+'\nKraken spot '+age('Kraken')+'\nGate '+age('Gate')+'\nBitget '+age('Bitget'))
-    if(cmd==='radar')return reply(state.report?.stage?.t===t?state.report.stage.text:'Güncel doğrulanmış değerlendirme yok.')
-    if(!ready&&blocked&&state.report?.stage?.t===t)return reply('Otomatik turla çakışmayı önlemek için son sonuç gösteriliyor. Yeni tarama için döngünün üçüncü veya dördüncü dakikasını kullanın.\n'+state.report.stage.text)
-  if(!ready)return reply(blocked?'Otomatik tarama korunuyor. Döngünün üçüncü veya dördüncü dakikasında tekrar deneyin.':'Bekleme süresi dolmadı. Daha sonra tekrar deneyin.')
-    const pair=['SOLUSD','ETHUSD','XRPUSD'][(t/slot+1)%3]
+    const label='SOL/USDT vadeli · 15 dk · '+stamp(now)+'\n'
+    const unavailable='Cloudflare üzerinden vadeli veriye erişilemiyor. Aday üretilmedi.'
+    const status=label+'Son vadeli veri\nGate '+age('Gate')+'\nBitget '+age('Bitget')
+    if(cmd==='durum'||cmd==='radar')return reply(status+(hold>now?'\n'+unavailable:'\nYeni kontrol için /tara'))
+    if(hold>now||now<Number(await kv.get('bes-gate-hold')))return reply(label+unavailable)
+    if(!ready)return reply(label+(blocked?'Otomatik tur sürüyor veya güncel kayıt yok. Sonra tekrar dene.':'Bekleme süresi dolmadı.'))
     try{
-      const get=async url=>{
-        const r=await fetch(url,{redirect:'error',signal:AbortSignal.timeout(6000)})
+      const deadline=AbortSignal.timeout(6500)
+      const get=async path=>{
+        const r=await fetch('https://api.gateio.ws/api/v4/futures/usdt/'+path,{redirect:'error',signal:deadline})
         if(!r.ok){
           if([403,429].includes(r.status)){
             const retry=r.headers.get('Retry-After')
-            next.until=r.status===403?Number.MAX_SAFE_INTEGER:Math.max(now+600000,now+Number(retry||0)*1000||Date.parse(retry)||0)
-            await kv.put('bes-manual-hold',String(next.until))
+            const until=r.status===403?Number.MAX_SAFE_INTEGER:Math.max(now+3600000,now+Number(retry||0)*1000||Date.parse(retry)||0)
+            await kv.put('bes-gate-hold',String(until))
           }
           throw Error('kaynak')
         }
         return r.json()
       }
-      const manualUntil=Number(await kv.get('bes-manual-hold'))
-      if(now<manualUntil)return reply('Kaynak beklemede.')
-      const result=await stageScan(get,pair,t)
-      console.log('BES_MANUAL_SPOT_OK',result.pair,result.t);return reply('Elle tarama · '+result.text)
-    }catch{return reply('Güncel veri doğrulanamadı. Aday üretilmedi.')}
+      const end=t-t%900000
+      const raw=await get('candlesticks?contract=SOL_USDT&interval=5m&limit=54')
+      const rows=raw.map(x=>[x.t*1000,+x.o,+x.h,+x.l,+x.c,+x.sum])
+      const hist=closed(rows,slot,49,end)
+      const recent=closed(rows,slot,1+(t-end)/slot,t+slot)
+      const [ticker]=await get('tickers?contract=SOL_USDT')
+      const a=+ticker.lowest_ask,b=+ticker.highest_bid,time=+ticker.cur_time
+      const ageMs=Date.now()-(time<1e11?time*1000:time)
+      if(ticker.contract!=='SOL_USDT'||!(ageMs>=0&&ageMs<15000&&a>=b&&b>0&&ticker.volume_24h_quote>=1e6&&Date.now()-end<870000))throw Error('gecikme')
+      const p=scalpPlan(hist,end,2*(a-b)/(a+b))
+      const no=()=>reply(label+'Gate · Güncel giriş fırsatı yok.')
+      if(!p)return no()
+      const high=Math.max(a,hi(recent)),low=Math.min(b,lo(recent)),e=p.entry,w=p.atr*.05
+      if((p.side===1?high>=e+p.atr:low<=e-p.atr)||((p.side===1)===(p.kind==='geri çekilme')?low<=e+w:high>=e-w))return no()
+      if(await kv.get('bes-gate-plan')===String(end))return reply(label+'Bu plan daha önce bildirildi.')
+      await kv.put('bes-gate-plan',String(end))
+      return reply(scalpText(p,'Gate vadeli SOL_USDT'))
+    }catch{return reply(label+unavailable)}
   }finally{busy=false}
 }
 export {assess,describe,stageScan,webhook}

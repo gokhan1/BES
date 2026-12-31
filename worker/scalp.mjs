@@ -33,6 +33,8 @@ function scalpPlan(rows,t,spread,legacy=false){
 }
 function scalpText(p,s){
  const price=x=>+x.toPrecision(7)
- return '⚡ Sanal gir-çık · '+s+' · '+(p.side===1?'LONG':'SHORT')+' · '+p.kind+'\n'+new Date(p.t+10800000).toISOString().slice(0,16).replace('T',' ')+' TSİ · 15 dk kapanış · ilk temas 30 dk · süre en çok 60 dk\nGiriş '+price(p.entry)+' · stop '+price(p.stop)+' · hedef '+price(p.tp)+' · tahmini maliyet %'+(100*p.cost).toFixed(2)
+ const stamp=x=>new Date(x+10800000).toISOString().slice(0,16).replace('T',' ')+' TSİ'
+ const w=p.atr*.05
+ return '⚡ '+s+' · 15 dk · '+(p.side===1?'Yükseliş':'Düşüş')+' · '+p.kind+'\n'+stamp(p.t)+' · ilk temas '+price(p.entry-w)+'–'+price(p.entry+w)+'\nStop '+price(p.stop)+' · hedefler '+price(p.entry+p.side*p.atr)+' / '+price(p.tp)+'\nGiriş sonu '+stamp(p.expires)+' · en çok 60 dk\nSaatlik yön uyumlu · hacim ≥1,4× · deneysel, test zararda.'
 }
 export {scalpPlan,scalpText}
