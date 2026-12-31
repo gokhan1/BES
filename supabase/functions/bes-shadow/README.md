@@ -1,9 +1,21 @@
 # BES • Supabase gölge taraması
-Yalnız SOL/USDT vadeli. Telegram ve emir bağlantısı yok. Gate ve Bitget için kapanmış 5 dk verileri 15 dk mumlara birleştirilir. Saatlik yön, hacim, ATR, maliyet, likidite ve ilk temas kuralları worker/scalp.mjs sürümünden alınmıştır. Açık mum yalnız geç kalmış adayı reddeder. 30 dk giriş süresi, 60 dk azami sanal tutma. Kâr kanıtlanmadı.
 
-Node 24 ile node --test server.test.mjs çalıştırın. Supabase Free üzerinde bes-shadow işlevine index.js yüklenir. Özel doğrulama yalnız bu işlevde geçerlidir. Gateway JWT yerine veritabanındaki tek kullanımlık 60 saniyelik bilet doğrulanır. Bileti veya başlıkları paylaşmayın. cron.sql içindeki adresi kendi projenize göre doğrulayın. Sadece proje sahibi çalıştırır. PostgreSQL bağlantısı Supabase ortamından gelir.
+SOL/USDT vadeli, Gate ve Bitget. Bu işlev Telegram mesajı veya emir göndermez. 15 dk ana mum kapanmış 5 dk verilerinden oluşur. Saatlik yön, hacim, ATR, maliyet ve ilk temas denetimi worker/scalp.mjs kurallarını kullanır. Açık mum yalnız geç kalmış planı reddeder. Giriş sonu kapanıştan 30 dakika sonra, sanal tutma süresi en çok 60 dakika. Kâr kanıtlanmadı.
 
-UTC dakika 01/16/31/46. Günde 96 çağrı, en çok 384 borsa isteği. Aynı kapanışa ikinci kayıt yok. Başarısız dönemi sonradan doldurmaz. HTTP 429 için en az 15 dk, diğer HTTP hatalarında en az 1 saat bekler. Kayıtlar 48 saat sonra sonraki çalışmada temizlenir. Sonuç geçmiş kaydıdır, canlı bildirim için tekrar fiyat ve temas denetimi gerekir.
-Kontrol: select bucket,started,finished,result from bes_private.runs order by bucket desc limit 3;
-Durdurma: select cron.unschedule('bes-shadow-15');
-Mevcut GitHub zamanlayıcısı ve tek Telegram dinleyicisi değişmez. Cloudflare bağlantısı ve ortak teslim kilidi devreye alınmadan ikinci gönderici açmayın.
+## Kurulum
+
+1. Node 24 ile bu dizinde `node --test server.test.mjs` çalıştırın.
+2. Supabase Free projesinde bes-shadow işlevine index.js yükleyin. JWT doğrulaması açık kalmalı. Aynı projenin anon public JWT değerini yalnız Vault içinde bes_shadow_anon adıyla saklayın. Servis rolü kullanmayın. Eski JWT desteğinin 2027 başında kaldırılacağı duyuruldu. Geçişten önce uyumluluğu tekrar sınayın.
+3. cron.sql hedefini kendi projenizle eşleştirip proje sahibi olarak çalıştırın. İkinci doğrulama olarak 60 saniyelik tek kullanımlık bilet gerekir. Bileti ve istek başlıklarını paylaşmayın. Her iki özel tabloda RLS açıktır.
+
+## İşletim
+
+UTC dakika 01/16/31/46. Günde 96 çağrı, en çok 384 borsa isteği. Kapanış başına tek kayıt. Başarısız dönemi sonradan doldurmaz. HTTP 429 için en az 15 dk, diğer HTTP hatalarında en az 1 saat bekler. Kayıtlar 48 saat sonra sonraki çalışmada temizlenir. Sonuç geçmiş kaydıdır. Yeni bildirim için tekrar fiyat ve temas denetimi gerekir.
+
+    select bucket,started,finished,result from bes_private.runs order by bucket desc limit 3;
+
+Durdurmak için
+
+    select cron.unschedule('bes-shadow-15');
+
+GitHub zamanlayıcısı ve tek Telegram dinleyicisi değişmez. Cloudflare bağlantısı ve ortak teslim kilidi doğrulanmadan ikinci gönderici açmayın.
