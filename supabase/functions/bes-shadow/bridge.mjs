@@ -92,11 +92,37 @@ async function news(get,g,t){
  }
  return out
 }
+// Yalnız SOL dışı 15 dk planları. Belirsiz teslimde yeniden gönderme.
+async function deliver(t,env,read=fetch,clock=Date.now){
+ const bucket=t-t%900000
+ if(env.BES_AUTO_15!=='non_sol'||t-bucket!==300000||clock()<t||clock()-t>=60000||env.MODE==='test'||
+    !env.BES_MANUAL||!env.BES_ANON||!env.TELEGRAM_BOT_TOKEN||!/^[1-9][0-9]*$/.test(env.TELEGRAM_CHAT_ID||''))return 'off'
+ try{
+  const r=await read('https://hamkqgzlyzpuxzptfzdj.supabase.co/functions/v1/bes-shadow',{
+   method:'POST',redirect:'error',signal:AbortSignal.timeout(7500),
+   headers:{Authorization:'Bearer '+env.BES_ANON,'x-bes-bridge':env.BES_MANUAL,'x-bes-auto':String(bucket)}})
+  if(r.status===204)return 'skip'
+  if(!r.ok)return 'error'
+  const {at,bucket:b,plans}=await r.json()
+  if(!plans)return 'skip'
+  if(b!==bucket||!Number.isSafeInteger(at)||Math.abs(clock()-at)>8000||clock()-t>=60000||
+     !Array.isArray(plans)||!plans.length||plans.length>6||
+     plans.some(x=>typeof x!=='string'||!/^⚡ (Gate|Bitget) vadeli (?!SOL\/)[A-Z0-9]+\/USDT · 15 dk · /.test(x)))return 'invalid'
+  const text='BES · Otomatik gir-çık · Deneysel\n'+plans.join('\n\n')
+  if(text.length>3500)return 'invalid'
+  const a=await read('https://api.telegram.org/bot'+env.TELEGRAM_BOT_TOKEN+'/sendMessage',{
+   method:'POST',redirect:'error',signal:AbortSignal.timeout(5000),headers:{'Content-Type':'application/json'},
+   body:JSON.stringify({chat_id:env.TELEGRAM_CHAT_ID,text,disable_web_page_preview:true})})
+  return a.ok&&(await a.json()).ok?'sent':'error'
+ }catch{return 'error'}
+}
 async function scheduled(event,env){
  const t=Math.floor(event.scheduledTime/M)*M,i=t/M,kv=env.BES_STATE
  ok(Date.now()-t>=0&&Date.now()-t<M)
  const state=kv?await kv.get('bes-v1','json')||{}:{}
  if(state.t>=t)return
+ const delivery=await deliver(t,env)
+ console.log("BES15",delivery)
  let calls=0
  const frames=state.frames||{},cooldown=state.cooldown||{},cache=state.cache||{},good=state.good||{}
  const gateHold=Number(await kv?.get('bes-gate-hold'))
@@ -284,3 +310,5 @@ async function webhook(req,env){
   }finally{busy=false}
 }
 export default {scheduled,fetch:webhook}
+
+

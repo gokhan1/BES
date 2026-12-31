@@ -153,15 +153,20 @@ export async function manual(req,sql,run=market,clock=Date.now){
  const [valid]=await sql`select 1 from vault.decrypted_secrets where name='bes_manual' and decrypted_secret=${auth}`
  if(!valid)return new Response(null,{status:403})
  const id=Number(req.headers.get('x-bes-update')),now=clock(),bucket=now-now%900000
- if(!Number.isSafeInteger(id)||id<1)return new Response(null,{status:400})
+ const auto=req.headers.get('x-bes-auto')===String(bucket)
+ if(auto&&(now-bucket<300000||now-bucket>=360000))return new Response(null,{status:204})
+ if(!auto&&(!Number.isSafeInteger(id)||id<1))return new Response(null,{status:400})
  const reply=text=>Response.json({text,at:clock()},{headers:{'Cache-Control':'no-store'}})
- const [lock]=await sql`insert into bes_private.manual(id,last_id,at_time) values(1,${id},now()) on conflict(id) do update set last_id=excluded.last_id,at_time=excluded.at_time where bes_private.manual.last_id<excluded.last_id and bes_private.manual.at_time<now()-interval '5 minutes' returning id`
+ // Aynı turda tek otomatik deneme. Manuel komut sayacı ayrıdır.
+ const [lock]=auto?await sql`update bes_private.manual set auto_bucket=${bucket} where id=1 and (auto_bucket is null or auto_bucket<${bucket}) and (notified is null or notified<${bucket}) returning id`:await sql`insert into bes_private.manual(id,last_id,at_time) values(1,${id},now()) on conflict(id) do update set last_id=excluded.last_id,at_time=excluded.at_time where bes_private.manual.last_id<excluded.last_id and bes_private.manual.at_time<now()-interval '5 minutes' returning id`
  if(!lock)return new Response(null,{status:204})
  const [record]=await sql`select result,finished from bes_private.runs where bucket=${bucket} and finished>now()-interval '15 minutes'`
  if(!record||now-bucket>=865000)return reply('Yeni kapanış taraması bekleniyor.')
  const deadline=AbortSignal.timeout(4500),notes=[],texts=new Map()
  for(const original of record.result){
-  const {exchange,items,seen,liquid,checked}=original
+  const {exchange,seen,liquid,checked}=original
+  // GitHub 15 dk otomatik SOL bildirimini korur.
+  const items=auto?original.items?.filter(x=>x.symbol.replace('_','')!=='SOLUSDT'):original.items
   if(!items)continue
   notes.push(exchange+' · '+seen+' fiyat, '+liquid+' likit, '+checked+' grafik'+(original.reason?' · kısmi':''))
   if(!items.length||deadline.aborted)continue
@@ -183,6 +188,7 @@ export async function manual(req,sql,run=market,clock=Date.now){
  const info=notes.join('\n')||'Yeni çoklu tarama bekleniyor.'
  if(!texts.size||clock()-bucket>=865000)return reply(info+'\nTeyitli yeni aday yok.')
  const [claimed]=await sql`update bes_private.manual set notified=${bucket} where id=1 and (notified is null or notified<${bucket}) returning id`
+ if(auto)return claimed?Response.json({at:clock(),bucket,plans:[...texts.values()]},{headers:{'Cache-Control':'no-store'}}):new Response(null,{status:204})
  return reply(info+'\n'+(claimed?[...texts.values()].join('\n\n'):'Aynı kapanış tekrar gönderilmedi.'))
 }
 if(typeof Deno!=='undefined'){
