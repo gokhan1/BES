@@ -21,3 +21,15 @@ Tek izinli sohbet, en fazla 120 komut/gün, 4 saniyelik komut ve 5 dakikalık ta
     node worker/live-test.mjs
 
 Son komut Telegram'a bağlanmaz. Yerel sahte kimlik doğrulama ve açık Kraken API'sini kullanır. Üretim anahtarlarını gerektirmez.
+
+## Gir-çık araştırması ve Free sürümü
+
+Python tarafında yalnız deneysel aday bildirimi açık. BES_SCALP=off kapatır. Worker varsayılan kapalı. Python 3 ve Node 20+ ile depo kökünde `python radar/bes_live_radar.py --scalp` gönderimsiz SOLUSDT Bitget vadeli önizlemesi yapar. BES_SCALP=watch aynı seçeneği açar. Anlık mum yalnız geç kalmış adayı eler. Bildirimdeki 1R ara seviyedir, test çıkışı 2R olur. Yalnız --send ile ayrıca bildirim gönderilebilir. Otomatik iş akışı değiştirilmedi. Worker SCALP=watch iken yalnız mevcut vadeli taramada eksiksiz fiyat, spread ve mum bulunan pariteye ek hesap yapar. KV report.Gate.scalp veya report.Bitget.scalp alanı kullanılır. Kraken spot bundan hariçtir. Worker yeni bir Telegram gönderimi yapmaz. /tara hâlâ sıradaki Kraken spot paritesini kontrol eder. Canlı modül fiyat gözlemidir. Gerçek pozisyon açmaz, cüzdan tutmaz.
+
+`python radar/bes_scalp.py` son 7200 Bitget SOLUSDT mumunu 70/30 ayırıp iki dönemi ayrı 20 USDT ile sınar. 5 dk, kapanmış 15 dk ve saat yönü uyumu, 1,4 kat hacim, 14 mum ATR ve 12 mum sınırı kullanılır. İlk 10 dk temas, girişten itibaren en çok 6 mum, giriş mumunda hedef sayılmaz, belirsizlikte stop önce. Tek pozisyon, azami %20 marj ve 5x, işlem başına %0,5 veya 0,10 USDT, UTC gününde 6 işlem ve 0,60 USDT net zarar bütçesi. Fiyat boşluğu sınırı aşabilir. Likidasyon, emir sırası ve gerçek geçmiş spread modellenmedi. Gidiş dönüş maliyet varsayımı toplam 24 baz puan (12 komisyon, 4 spread, 6 kayma, 2 fonlama payı). Anlık gözlem gerçek spread kullanır. Fiyat seviyeleri teoriktir. Net K/Z ve düşüş USDT, PF toplam kazanç / mutlak toplam zarar.
+
+6–31 Aralık 2026 00.40 UTC örneğinde ilk 37 işlem net −1,623 PF 0,233 düşüş 1,829. Ayrı son dönem 8 işlem net −0,327 PF 0,208 düşüş 0,339. İki kat maliyetle son dönem −0,458 PF 0,048 düşüş 0,458. Kârlılık doğrulanmadı.
+
+`node worker/attach.mjs worker/base.mjs` ürettiği worker-built.mjs dosyasını yayın için kullanır. Saatlik ve günlük kapanışlar yalnız aynı kapanış zamanında yeniden kullanılır. Sıradaki kapanışta veri yoksa değerlendirme yapılmaz. GitHub Actions tetiklenmez.
+
+Telegram kurulumu için mevcut bot yöneticisi güvenli ortamında getMe, getWebhookInfo ve getMyCommands durumunu kontrol etsin. Token veya webhook adresini paylaşmayın. URL boş olsa da çalışan getUpdates süreci varsa ikinci alıcı açmayın. Mevcut alıcı varsa yalnız yeni /tara komutunu doğrulanmış POST olarak Worker'a aktarın ve dönen sendMessage yanıtını bir kez işleyin. Mevcut komutları koruyun. Alıcı yoksa önce Worker HTTPS adresini etkinleştirin, ardından setWebhook ile /telegram, secret_token ve max_connections=1 kullanın. Eski ayarların güvenli bir kopyasını saklayın. /durum ve /tara yanıtı doğrulandıktan sonra menüye ekleyin. Geri dönüşte yalnız yeni yönlendirmeyi kaldırın veya eski webhook'u geri yükleyin. Bekleyen güncellemeleri silmeyin.

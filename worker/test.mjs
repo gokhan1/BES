@@ -34,3 +34,32 @@ test('quota',async()=>{reset();state['bes-cmd']={count:120,day:Math.floor(t/8640
 test('stale',async()=>{reset();now+=slot;await assert.rejects(stageScan(async url=>(await fetch(url)).json(),'ETHUSD',t))})
 test('source backoff',async()=>{reset();state['bes-v1'].cooldown={'api.kraken.com':{until:now+slot}};await webhook(req(1),env);assert.equal(calls,0)})
 for(const cmd of ['durum','takip','haber','yardim','radar'])test(cmd,async()=>{reset();assert.equal((await(await webhook(req(1,'/'+cmd),env)).json()).method,'sendMessage')})
+import {scalpPlan,scalpText} from './scalp.mjs'
+import {replay} from './replay.mjs'
+const candles=Array.from({length:49},(_,i)=>{
+ const p=100+i*.05
+ return [t+(i-49)*slot,p,p+.18,p-.18,p,i===48?30000:15000]
+})
+for(const side of [1,-1])test('yön '+side,()=>{
+ const d=side===1?candles:candles.map(([x,o,h,l,c,v])=>[x,200-o,200-l,200-h,200-c,v])
+ const p=scalpPlan(d,t,.0004)
+ assert.equal(p.side,side);assert.match(scalpText(p,'SOLUSDT'),/Sanal gir-çık/)
+ assert.deepEqual(scalpPlan([...d,[t,1,4,1,2,99]],t,.0004),p)
+ assert.equal(scalpPlan(d,t,.002),null)
+ assert.equal(scalpPlan(d.slice(1),t,.0004),null)
+})
+test('ilk temas, stop önceliği ve ücret',()=>{
+ const a=candles.concat(Array.from({length:7},(_,i)=>[t+i*slot,102.4,105,99,102,50000]))
+ const r=replay(a)
+ assert.equal(r.log[0].why,'SL');assert.equal(r.count,1);assert.ok(r.net<0&&r.net>=-.10001)
+ assert.ok(replay(a,2).net<=r.net+1e-8)
+})
+test('önbellek yalnız aynı kapanışta geçerli',async()=>{
+ reset();const frames={},get=async url=>(await fetch(url)).json()
+ await stageScan(get,'SOLUSD',t,null,frames)
+ await stageScan(get,'SOLUSD',t,null,frames)
+ assert.equal(calls,3)
+ frames.SOLUSD60.end-=3600000
+ await stageScan(get,'SOLUSD',t,null,frames)
+ assert.equal(calls,4)
+})

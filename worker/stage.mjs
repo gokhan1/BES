@@ -39,12 +39,17 @@ function describe(v){
   const label={early:'Güçlü yükseliş · erken giriş adayı · 4 ve 1 saat yukarı, 15 ve 5 dk direnç üstü',late:'Geç kalınmış · fiyat fazla uzaklaştı',pull:'Geri çekilme · 4 saat yukarı, son 15 dk eksi',thin:'Likidite yetersiz · 24 saatlik hacim düşük',unconfirmed:'Teyitsiz · trend, kırılım veya hacim eksik'}[v.status]
   return stamp(v.t)+' · '+label+'\n'+dip+'. Günlük kapanış > '+v.threshold+' ve haftalık artış gerekir.\nDestek '+v.support+' · 15 dk direnç '+v.resistance+' · 5 dk hacim '+v.ratio.toFixed(2)+'×'
 }
-async function stageScan(get,pair,t,m=null){
+async function stageScan(get,pair,t,m=null,frames={}){
   async function frame(interval,n){
-    const url='https://api.kraken.com/0/public/OHLC?pair='+pair+'&interval='+interval+'&since='+(t/1000-(n+2)*interval*60)
+    const key=pair+interval,end=t-t%(interval*60000)
+ if(frames[key]?.end===end)return frames[key].rows
+ const url='https://api.kraken.com/0/public/OHLC?pair='+pair+'&interval='+interval+'&since='+(t/1000-(n+2)*interval*60)
     const j=await get(url)
     if(j.error.length)throw Error('kaynak')
-    return Object.values(j.result).find(Array.isArray).slice(0,-1).map(r=>[r[0]*1000,+r[1],+r[2],+r[3],+r[4],r[5]*r[6]])
+    const rows=Object.values(j.result).find(Array.isArray).slice(0,-1).map(r=>[r[0]*1000,+r[1],+r[2],+r[3],+r[4],r[5]*r[6]])
+ const checked=closed(rows,interval*minute,n,t)
+ frames[key]={end,rows:checked}
+ return checked
   }
   const v=assess({m:m||await frame(5,49),h:await frame(60,32),d:await frame(1440,70)},t)
   if(Date.now()-v.t>=slot||Date.now()<v.t)throw Error('bayat')
