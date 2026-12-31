@@ -261,11 +261,11 @@ async function webhook(req,env){
     const ready=cmd==='tara'&&!blocked&&now>=hold&&now>=(prev.until||0)
     const next={command:cmd,scan:ready,day,count:count+1,id:u.update_id,at:now,until:ready?now+slot:prev.until}
     await kv.put('bes-cmd',JSON.stringify(next))
-    if(cmd==='yardim')return reply('/tara — Gate vadeli SOL_USDT, 15 dk\n/durum — son tarama\n/radar — vadeli erişimi\n/haber — duyuru kontrolleri\n/takip — izlenenler')
-    if(cmd==='takip')return reply('15 dk gir-çık · SOL/USDT vadeli\nBitget otomatik bildirim · Gate elle tarama')
+    if(cmd==='yardim')return reply('/tara — Gate ve Bitget vadeli, 15 dk\n/durum — son tarama\n/radar — vadeli erişimi\n/haber — duyuru kontrolleri\n/takip — izlenenler')
+    if(cmd==='takip')return reply('15 dk gir-çık · Gate ve Bitget USDT vadeli\nDönen likit pariteler · /tara')
     const age=k=>state.last?.[k]?stamp(state.last[k]):'veri yok'
     if(cmd==='haber')return reply('Son duyuru kontrolleri\nGate '+age('GateNews')+'\nBitget '+age('BitgetNews'))
-    const label='SOL/USDT vadeli · 15 dk · '+stamp(now)+'\n'
+    const label='Gate ve Bitget USDT vadeli · 15 dk · '+stamp(now)+'\n'
     const unavailable='Cloudflare üzerinden vadeli veriye erişilemiyor. Aday üretilmedi.'
     const status=label+'Son vadeli veri\nGate '+age('Gate')+'\nBitget '+age('Bitget')
     if(cmd==='durum'||cmd==='radar')return reply(status+(hold>now?'\n'+unavailable:'\nYeni kontrol için /tara'))
@@ -276,7 +276,7 @@ async function webhook(req,env){
         if(response.status===204)return empty()
         if(response.status!==200)throw Error()
         const data=await response.json()
-        if(!Number.isSafeInteger(data.at)||Math.abs(Date.now()-data.at)>8000||typeof data.text!=='string'||data.text.length>1000)throw Error()
+        if(!Number.isSafeInteger(data.at)||Math.abs(Date.now()-data.at)>8000||typeof data.text!=='string'||data.text.length>3000)throw Error()
         return reply(label+data.text)
       }catch{return reply(label+'Vadeli veri doğrulanamadı. Aday üretilmedi.')}
     }
@@ -312,7 +312,7 @@ async function webhook(req,env){
       if((p.side===1?high>=e+p.atr:low<=e-p.atr)||((p.side===1)===(p.kind==='geri çekilme')?low<=e+w:high>=e-w))return no()
       if(await kv.get('bes-gate-plan')===String(end))return reply(label+'Bu plan daha önce bildirildi.')
       await kv.put('bes-gate-plan',String(end))
-      return reply(scalpText(p,'Gate vadeli SOL_USDT'))
+      return reply(scalpText(p,'Gate ve Bitget vadeli'))
     }catch{return reply(label+unavailable)}
   }finally{busy=false}
 }
