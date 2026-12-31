@@ -280,42 +280,7 @@ async function webhook(req,env){
         return reply(label+data.text)
       }catch{return reply(label+'Vadeli veri doğrulanamadı. Aday üretilmedi.')}
     }
-    if(hold>now||now<Number(await kv.get('bes-gate-hold')))return reply(label+unavailable)
-    if(!ready)return reply(label+(blocked?'Otomatik tur sürüyor veya güncel kayıt yok. Sonra tekrar dene.':'Bekleme süresi dolmadı.'))
-    try{
-      const deadline=AbortSignal.timeout(6500)
-      const get=async path=>{
-        const r=await fetch('https://api.gateio.ws/api/v4/futures/usdt/'+path,{redirect:'error',signal:deadline})
-        if(!r.ok){
-          if([403,429].includes(r.status)){
-            const retry=r.headers.get('Retry-After')
-            const until=r.status===403?Number.MAX_SAFE_INTEGER:Math.max(now+3600000,now+Number(retry||0)*1000||Date.parse(retry)||0)
-            await kv.put('bes-gate-hold',String(until))
-          }
-          throw Error('kaynak')
-        }
-        return r.json()
-      }
-      const end=t-t%900000
-      const raw=await get('candlesticks?contract=SOL_USDT&interval=5m&limit=54')
-      const rows=raw.map(x=>[x.t*1000,+x.o,+x.h,+x.l,+x.c,+x.sum])
-      const hist=closed(rows,slot,49,end)
-      const recent=closed(rows,slot,1+(t-end)/slot,t+slot)
-      const [ticker]=await get('tickers?contract=SOL_USDT')
-      const a=+ticker.lowest_ask,b=+ticker.highest_bid,time=+ticker.cur_time
-      const ageMs=Date.now()-(time<1e11?time*1000:time)
-      if(ticker.contract!=='SOL_USDT'||!(ageMs>=0&&ageMs<15000&&a>=b&&b>0&&ticker.volume_24h_quote>=1e6&&Date.now()-end<870000))throw Error('gecikme')
-      const p=scalpPlan(hist,end,2*(a-b)/(a+b))
-      const no=()=>reply(label+'Gate · Güncel giriş fırsatı yok.')
-      if(!p)return no()
-      const high=Math.max(a,hi(recent)),low=Math.min(b,lo(recent)),e=p.entry,w=p.atr*.05
-      if((p.side===1?high>=e+p.atr:low<=e-p.atr)||((p.side===1)===(p.kind==='geri çekilme')?low<=e+w:high>=e-w))return no()
-      if(await kv.get('bes-gate-plan')===String(end))return reply(label+'Bu plan daha önce bildirildi.')
-      await kv.put('bes-gate-plan',String(end))
-      return reply(scalpText(p,'Gate ve Bitget vadeli'))
-    }catch{return reply(label+unavailable)}
+    return reply(label+'Çoklu tarama bağlantısı yok. Aday üretilmedi.')
   }finally{busy=false}
 }
 export default {scheduled,fetch:webhook}
-
-
